@@ -313,7 +313,7 @@ curl localhost:8420/v1/audio/transcriptions -F file=@phrase.wav -F model=stt
 
 | Champ multipart | |
 |---|---|
-| `file` | l'audio, obligatoire : WAV, MP3 ou FLAC, toute fréquence, mono ou stéréo ; 32 Mio au plus |
+| `file` | l'audio, obligatoire : WAV seulement, 8 à 192 kHz, mono ou stéréo, 10 min et 32 Mio au plus |
 | `model` | accepté puis ignoré : un seul modèle |
 
 Le modèle est Kyutai `stt-1b-en_fr` (français et anglais), exécuté par le
@@ -328,8 +328,16 @@ huggingface-cli download kyutai/stt-1b-en_fr --local-dir ~/models/stt-1b-en_fr
 Sans répertoire configuré, la route répond 503 et le reste du service marche
 comme avant. Comme la synthèse, le modèle n'est chargé qu'à la première
 demande et libéré après `idle_timeout` d'inactivité, jamais pendant une
-transcription. Un audio illisible donne un 400 avec le message du décodeur ;
-du silence donne `{"text":""}`.
+transcription. Un audio illisible ou hors bornes donne un 400 ; du silence
+donne `{"text":""}`.
+
+Pourquoi le WAV seul : le décodeur FLAC de golem dimensionne sa mémoire
+d'après l'en-tête du fichier, et quelques Ko forgés suffisent à épuiser la
+mémoire et à tuer le service ; celui du MP3 panique sur des trames forgées.
+Le lecteur WAV, lui, alloue la taille annoncée par chaque bloc : gladyss
+vérifie avant lui que chaque bloc tient dans le fichier reçu. Tant que golem ne
+borne pas ses décodeurs, ces contrôles se font ici, avant de charger le
+modèle.
 
 Pas de flux dans cette version : le texte arrive quand tout l'audio a été lu.
 gladyss ajoute une seconde de silence après l'audio reçu, sans quoi un

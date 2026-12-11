@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"mime/multipart"
@@ -15,6 +16,10 @@ import (
 	"testing"
 	"time"
 )
+
+// wavMinimal passe le contrôle de format du handler ; le faux transcripteur
+// n'en lit pas plus.
+var wavMinimal = string(wav(16000, 10))
 
 type fauxTranscripteur struct {
 	texte string
@@ -66,7 +71,7 @@ func texteRendu(t *testing.T, rec *httptest.ResponseRecorder) string {
 
 func TestTranscriptionsRendLeTexte(t *testing.T) {
 	f := &fauxTranscripteur{texte: "bonjour"}
-	audio := []byte("RIFF....WAVEfmt des octets")
+	audio := wav(16000, 100)
 	corps, typ := formulaire(t, audio)
 	rec := envoyer(t, transcriptions(f), corps, typ)
 	if rec.Code != http.StatusOK {
@@ -81,7 +86,7 @@ func TestTranscriptionsRendLeTexte(t *testing.T) {
 }
 
 func TestTranscriptionsSansModele(t *testing.T) {
-	corps, typ := formulaire(t, []byte("x"))
+	corps, typ := formulaire(t, []byte(wavMinimal))
 	rec := envoyer(t, transcriptions(nil), corps, typ)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("code = %d, want 503", rec.Code)
@@ -103,7 +108,7 @@ func TestTranscriptionsSansFichier(t *testing.T) {
 }
 
 func TestTranscriptionsAudioIllisible(t *testing.T) {
-	corps, typ := formulaire(t, []byte("pas du son"))
+	corps, typ := formulaire(t, []byte(wavMinimal))
 	rec := envoyer(t, transcriptions(&fauxTranscripteur{err: errors.New("bad wav")}), corps, typ)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400", rec.Code)
@@ -114,7 +119,7 @@ func TestTranscriptionsAudioIllisible(t *testing.T) {
 }
 
 func TestTranscriptionsSilence(t *testing.T) {
-	corps, typ := formulaire(t, []byte("silence"))
+	corps, typ := formulaire(t, []byte(wavMinimal))
 	rec := envoyer(t, transcriptions(&fauxTranscripteur{texte: ""}), corps, typ)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code = %d, want 200 — corps: %s", rec.Code, rec.Body)
@@ -144,7 +149,7 @@ func TestTranscriptionsMethode(t *testing.T) {
 func TestTranscriptionsMonteeDansLeServeur(t *testing.T) {
 	f := &fauxTranscripteur{texte: "monté"}
 	h := newServer(nil, nil, "estelle", func() []string { return nil }, 1.0, 1.0, f)
-	corps, typ := formulaire(t, []byte("x"))
+	corps, typ := formulaire(t, []byte(wavMinimal))
 	rec := envoyer(t, h, corps, typ)
 	if rec.Code != http.StatusOK || texteRendu(t, rec) != "monté" {
 		t.Fatalf("code = %d — corps: %s", rec.Code, rec.Body)
@@ -255,7 +260,7 @@ func TestTranscripteurErreurDOuverture(t *testing.T) {
 func TestTranscriptionsModeleNeSeChargePas(t *testing.T) {
 	tr := nouveauTranscripteur(func() (modele, error) { return nil, errors.New("pas de poids") }, time.Hour)
 	defer tr.Close()
-	corps, typ := formulaire(t, []byte("x"))
+	corps, typ := formulaire(t, []byte(wavMinimal))
 	rec := envoyer(t, transcriptions(tr), corps, typ)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("code = %d, want 503 — corps: %s", rec.Code, rec.Body)
@@ -349,5 +354,103 @@ func TestTranscriptionAnnuleeSArrete(t *testing.T) {
 	// reste au plus le bloc d'une seconde en cours (~1 s, ~4 s sous -race).
 	if d := time.Since(debut); d > 5*time.Second {
 		t.Fatalf("transcription annulée à 0,3 s mais rendue après %s", d)
+	}
+}
+
+// Seul le WAV est accepté : le décodeur FLAC de golem alloue d'après l'en-tête
+// (un fichier forgé de quelques Ko épuise la mémoire et tue le service), le
+// MP3 panique sur des trames forgées. Refusé avant tout chargement du modèle.
+func TestTranscriptionsRefuseCeQuiNEstPasDuWAV(t *testing.T) {
+	for _, contenu := range []string{"fLaC\x00\x00\x00\x22", "ID3\x04\x00", "\xff\xfb\x90\x00", ""} {
+		f := &fauxTranscripteur{texte: "non"}
+		corps, typ := formulaire(t, []byte(contenu))
+		rec := envoyer(t, transcriptions(f), corps, typ)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "WAV") {
+			t.Errorf("%q: code = %d, corps %s ; want 400 qui parle de WAV", contenu, rec.Code, rec.Body)
+		}
+		if f.recu != nil {
+			t.Errorf("%q: transmis au transcripteur", contenu)
+		}
+	}
+}
+
+// Une panique dans le modèle (décodeur) devient une erreur, et le compteur des
+// transcriptions en cours redescend : sinon le modèle ne serait plus jamais
+// déchargé ni fermé.
+func TestTranscripteurPaniqueNeBloquePasLeModele(t *testing.T) {
+	var fermes atomic.Int32
+	tr := nouveauTranscripteur(func() (modele, error) { return modelePaniquant{&fermes}, nil }, 20*time.Millisecond)
+	defer tr.Close()
+	if _, err := tr.Transcribe(context.Background(), []byte("x")); err == nil {
+		t.Fatal("une panique doit rendre une erreur")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if fermes.Load() != 1 {
+		t.Fatal("modèle jamais déchargé après une panique")
+	}
+}
+
+type modelePaniquant struct{ fermes *atomic.Int32 }
+
+func (modelePaniquant) Transcribe(context.Context, []byte) (string, error) {
+	panic("index out of range [38] with length 38")
+}
+func (m modelePaniquant) Close() error { m.fermes.Add(1); return nil }
+
+// wav fabrique un WAV mono 16 bits de n échantillons nuls à la fréquence donnée.
+func wav(frequence, n int) []byte {
+	var b bytes.Buffer
+	le := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	b.WriteString("RIFF")
+	le(uint32(36 + 2*n))
+	b.WriteString("WAVEfmt ")
+	le(uint32(16))
+	le(uint16(1))
+	le(uint16(1))
+	le(uint32(frequence))
+	le(uint32(frequence * 2))
+	le(uint16(2))
+	le(uint16(16))
+	b.WriteString("data")
+	le(uint32(2 * n))
+	b.Write(make([]byte, 2*n))
+	return b.Bytes()
+}
+
+// Une fréquence absurde ferait rééchantillonner 100 Ko en des Go, une durée
+// démesurée occuperait le processeur des heures : refusées avant le modèle
+// (modeleSTT sans modèle chargé ne doit pas y arriver).
+func TestModeleSTTRefuseLesAudiosDemesures(t *testing.T) {
+	for nom, audio := range map[string][]byte{
+		"1 Hz":       wav(1, 50000),
+		"11 minutes": wav(8000, 11*60*8000),
+	} {
+		_, err := modeleSTT{}.Transcribe(context.Background(), audio)
+		if err == nil {
+			t.Errorf("%s: accepté", nom)
+		}
+	}
+}
+
+// Le lecteur WAV de golem alloue la taille annoncée par chaque bloc : un
+// en-tête forgé (data de 3,5 Go dans un fichier de 100 octets) épuise la
+// mémoire. Refusé par le handler avant tout décodage.
+func TestTranscriptionsRefuseUnWAVAuxTaillesFausses(t *testing.T) {
+	faux := wav(16000, 10)
+	binary.LittleEndian.PutUint32(faux[40:], 0xd2000000) // taille du bloc data
+	f := &fauxTranscripteur{texte: "non"}
+	corps, typ := formulaire(t, faux)
+	rec := envoyer(t, transcriptions(f), corps, typ)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400 — corps: %s", rec.Code, rec.Body)
+	}
+	if f.recu != nil {
+		t.Fatal("transmis au transcripteur")
+	}
+	// Un WAV honnête passe.
+	f = &fauxTranscripteur{texte: "oui"}
+	corps, typ = formulaire(t, wav(16000, 10))
+	if rec := envoyer(t, transcriptions(f), corps, typ); rec.Code != http.StatusOK {
+		t.Fatalf("WAV valide refusé: %d %s", rec.Code, rec.Body)
 	}
 }

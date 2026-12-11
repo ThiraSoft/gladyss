@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -108,19 +109,32 @@ func (t *TranscripteurDiffere) Transcribe(ctx context.Context, audio []byte) (st
 	t.enCours++
 	t.mu.Unlock()
 
-	texte, err := m.Transcribe(ctx, audio)
+	// En defer : une panique du décodeur ne doit pas laisser enCours à 1, ce
+	// qui garderait le modèle chargé pour toujours.
+	defer func() {
+		t.mu.Lock()
+		t.enCours--
+		t.dernier = time.Now()
+		// Close est passé pendant la transcription : c'est la dernière en
+		// cours qui ferme le modèle, jamais Close sous ses pieds.
+		if t.ferme && t.enCours == 0 && t.actif != nil {
+			_ = t.actif.Close()
+			t.actif = nil
+		}
+		t.mu.Unlock()
+	}()
+	return transcrireSansPanique(ctx, m, audio)
+}
 
-	t.mu.Lock()
-	t.enCours--
-	t.dernier = time.Now()
-	// Close est passé pendant la transcription : c'est la dernière en cours
-	// qui ferme le modèle, jamais Close sous ses pieds.
-	if t.ferme && t.enCours == 0 && t.actif != nil {
-		_ = t.actif.Close()
-		t.actif = nil
-	}
-	t.mu.Unlock()
-	return texte, err
+// transcrireSansPanique rend en erreur une panique du modèle : les décodeurs
+// de golem paniquent sur certains fichiers forgés.
+func transcrireSansPanique(ctx context.Context, m modele, audio []byte) (texte string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			texte, err = "", fmt.Errorf("unreadable audio: %v", r)
+		}
+	}()
+	return m.Transcribe(ctx, audio)
 }
 
 // Close arrête la surveillance et ferme le modèle chargé. Une transcription en
@@ -173,10 +187,25 @@ type modeleSTT struct{ m *stt.Model }
 // final, et le dernier mot sortait coupé (« nouvelle versi »).
 const silenceFinal = time.Second
 
+// Bornes de l'audio accepté. Le téléphone envoie au plus 60 s.
+const (
+	frequenceMin = 8000
+	frequenceMax = 192000
+	dureeMax     = 10 * time.Minute
+)
+
 func (b modeleSTT) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	samples, rate, channels, err := decode.Decode(bytes.NewReader(audio))
 	if err != nil {
 		return "", err
+	}
+	// Une fréquence absurde (1 Hz) ferait rééchantillonner 100 Ko en des Go ;
+	// une durée démesurée occuperait le processeur des heures.
+	if rate < frequenceMin || rate > frequenceMax {
+		return "", fmt.Errorf("sample rate %d Hz out of bounds: expected %d to %d", rate, frequenceMin, frequenceMax)
+	}
+	if channels < 1 || len(samples)/channels > int(dureeMax.Seconds())*rate {
+		return "", fmt.Errorf("audio longer than %s", dureeMax)
 	}
 	mono := resample.To(resample.Mono(samples, channels), rate, stt.SampleRate)
 	mono = append(mono, make([]float32, int(silenceFinal.Seconds()*stt.SampleRate))...)
@@ -249,6 +278,11 @@ func transcriptions(t Transcriber) http.HandlerFunc {
 			return
 		}
 
+		if err := wavSain(audio); err != nil {
+			respondError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
 		text, err := t.Transcribe(req.Context(), audio)
 		if req.Context().Err() != nil {
 			return
@@ -263,4 +297,37 @@ func transcriptions(t Transcriber) http.HandlerFunc {
 		}
 		respondJSON(w, http.StatusOK, map[string]string{"text": text})
 	}
+}
+
+// wavSain refuse tout ce que les décodeurs de golem ne lisent pas sans
+// risque. Seul le WAV passe : le décodeur FLAC alloue d'après l'en-tête
+// (quelques Ko forgés épuisent la mémoire et tuent le service), celui du MP3
+// panique sur des trames forgées. Et le lecteur WAV alloue la taille annoncée
+// par chaque bloc : chacune doit donc tenir dans le fichier reçu.
+func wavSain(audio []byte) error {
+	if len(audio) < 12 || string(audio[:4]) != "RIFF" || string(audio[8:12]) != "WAVE" {
+		return errors.New("unsupported audio: send a WAV file")
+	}
+	var fmtVu, dataVu bool
+	for pos := 12; pos+8 <= len(audio); {
+		id := string(audio[pos : pos+4])
+		taille := int64(binary.LittleEndian.Uint32(audio[pos+4 : pos+8]))
+		pos += 8
+		if taille > int64(len(audio)-pos) {
+			return fmt.Errorf("malformed WAV: chunk %q declares %d bytes, %d left in the file", id, taille, len(audio)-pos)
+		}
+		switch id {
+		case "fmt ":
+			fmtVu = true
+		case "data":
+			dataVu = true
+		}
+		pos += int(taille + taille%2)
+	}
+	// Tous les blocs sont vérifiés, pas seulement ceux d'avant data : le
+	// lecteur de golem continue après.
+	if !fmtVu || !dataVu {
+		return errors.New("malformed WAV: no fmt and data chunks")
+	}
+	return nil
 }
