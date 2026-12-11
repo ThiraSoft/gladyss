@@ -133,6 +133,12 @@ func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, k
 	// Synthèse compatible OpenAI : rend l'audio au client au lieu de le jouer.
 	mux.HandleFunc("/v1/audio/speech", speech(synth, s))
 	mux.HandleFunc("/v1/audio/transcriptions", transcriptions(stt))
+	// La transcription en direct, si le transcripteur la sait.
+	var flux TranscripteurFlux
+	if f, ok := stt.(TranscripteurFlux); ok {
+		flux = f
+	}
+	mux.HandleFunc("/v1/audio/transcriptions/stream", transcriptionsFlux(flux))
 
 	mux.HandleFunc("/skip", func(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"interrupted": c.Skip()})

@@ -117,6 +117,8 @@ se pose pas : le flux part dès le premier morceau.
 | `POST /say` | Met le texte en file. Répond `202` avec sa position d'attente. |
 | `POST /say/stream` | Même chose, mais le corps arrive au fil de l'eau : chaque phrase part dès qu'elle est finie. |
 | `POST /v1/audio/speech` | Synthétise et **renvoie l'audio** au client, sans le jouer. Compatible OpenAI. |
+| `POST /v1/audio/transcriptions` | Transcrit un fichier WAV. Compatible OpenAI. |
+| `POST /v1/audio/transcriptions/stream` | Transcrit en direct : l'audio arrive au fil de la parole, le texte repart au fil de la transcription. |
 | `POST /skip` | Interrompt l'énoncé en cours et enchaîne sur le suivant. |
 | `POST /stop` | Interrompt l'énoncé en cours **et vide la file**. |
 | `GET /queue` | État courant : énoncé lu et énoncés en attente. |
@@ -339,7 +341,7 @@ vérifie avant lui que chaque bloc tient dans le fichier reçu. Tant que golem n
 borne pas ses décodeurs, ces contrôles se font ici, avant de charger le
 modèle.
 
-Pas de flux dans cette version : le texte arrive quand tout l'audio a été lu.
+Le texte arrive quand tout l'audio a été lu (pour le direct, voir plus bas).
 gladyss ajoute une seconde de silence après l'audio reçu, sans quoi un
 enregistrement coupé net sur un mot perdait sa fin (« nouvelle versi »).
 
@@ -356,6 +358,32 @@ finale) pèse sur les phrases courtes. Passer à 8 cœurs ne gagne que 7 % : la
 transcription avance trame par trame et plafonne vite. Synthèse et
 transcription ont chacune leur modèle (environ 4 Gio résidents les deux
 chargés) et peuvent tourner en même temps.
+
+### Transcription en direct — `/v1/audio/transcriptions/stream`
+
+Pour voir les mots pendant qu'on parle (le mode voiture de neonmux). Le corps
+est du PCM brut, 16 bits signés little-endian, mono, **24 kHz** (la fréquence
+du modèle : aucun rééchantillonnage ici), envoyé au fil de l'eau en chunked.
+La réponse part pendant que le corps arrive (HTTP full duplex) : du NDJSON,
+une ligne par segment compris, puis le texte entier quand le corps est fini.
+
+```bash
+ffmpeg -i phrase.wav -f s16le -ac 1 -ar 24000 - |
+  curl -N --data-binary @- -H 'Content-Type: application/octet-stream' \
+    'localhost:8420/v1/audio/transcriptions/stream?rate=24000'
+# {"text":" Les"}
+# {"text":" tests"}
+# …
+# {"final":"Les tests passent tous."}
+```
+
+`rate` est facultatif, mais toute autre valeur que 24000 donne un 400. Une
+erreur avant le début répond par un statut (503 sans modèle configuré, 409
+si une transcription en direct tourne déjà : une seule à la fois, le modèle
+tient à peine le temps réel) ; une erreur après le début (modèle qui ne se
+charge pas, audio de plus de 10 min) termine par une ligne `{"error":"…"}`
+au lieu de `final`. Comme pour la route par fichier, une seconde de silence
+est ajoutée à la fin. Un client qui coupe arrête la transcription aussitôt.
 
 ## Configuration & Options
 

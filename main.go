@@ -210,7 +210,7 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("listening on http://%s — POST /say, /v1/audio/speech, /v1/audio/transcriptions, /skip, /stop, GET /queue, /voices", *addr)
+		log.Printf("listening on http://%s — POST /say, /v1/audio/speech, /v1/audio/transcriptions(/stream), /skip, /stop, GET /queue, /voices", *addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}

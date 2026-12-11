@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/ThiraSoft/golem/stt"
 )
@@ -111,4 +116,63 @@ func (b modeleSTT) Stream(ctx context.Context, pcm io.Reader, segment func(strin
 		return "", err
 	}
 	return strings.TrimSpace(sb.String()), nil
+}
+
+// transcriptionsFlux implémente POST /v1/audio/transcriptions/stream : le
+// corps est du PCM s16le mono à 24 kHz envoyé au fil de la parole, la
+// réponse du NDJSON envoyé au fil de la transcription, une ligne
+// {"text":…} par segment puis {"final":…} (ou {"error":…}). Une seule à la
+// fois : le modèle tient à peine le temps réel, deux flux prendraient du
+// retard.
+func transcriptionsFlux(t TranscripteurFlux) http.HandlerFunc {
+	var occupe atomic.Bool
+	return func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			respondError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if t == nil {
+			respondError(w, http.StatusServiceUnavailable, `speech to text not configured: set -stt, GLADYSS_STT or "stt" in config.json`)
+			return
+		}
+		// Le corps arrive déjà à la fréquence du modèle : rééchantillonner
+		// par morceaux ferait des artefacts à chaque bord.
+		if r := req.URL.Query().Get("rate"); r != "" && r != strconv.Itoa(stt.SampleRate) {
+			respondError(w, http.StatusBadRequest, fmt.Sprintf("rate must be %d", stt.SampleRate))
+			return
+		}
+		if !occupe.CompareAndSwap(false, true) {
+			respondError(w, http.StatusConflict, "a live transcription is already running")
+			return
+		}
+		defer occupe.Store(false)
+
+		// HTTP/1 : sans cela, écrire la réponse couperait la lecture du corps.
+		rc := http.NewResponseController(w)
+		_ = rc.EnableFullDuplex()
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush() // le client reçoit les en-têtes avant de finir d'envoyer
+
+		var mu sync.Mutex
+		enc := json.NewEncoder(w)
+		ecrire := func(ligne map[string]string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if enc.Encode(ligne) == nil {
+				_ = rc.Flush()
+			}
+		}
+		texte, err := t.TranscribeStream(req.Context(), req.Body, func(s string) {
+			ecrire(map[string]string{"text": s})
+		})
+		if req.Context().Err() != nil {
+			return
+		}
+		if err != nil {
+			ecrire(map[string]string{"error": err.Error()})
+			return
+		}
+		ecrire(map[string]string{"final": texte})
+	}
 }
