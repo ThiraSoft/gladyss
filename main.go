@@ -41,6 +41,7 @@ type userConfig struct {
 	IdleTimeout  string   `json:"idle_timeout"`
 	Player       string   `json:"player"`
 	Converter    string   `json:"converter"`
+	STT          string   `json:"stt"`
 }
 
 func loadUserConfig() userConfig {
@@ -125,6 +126,11 @@ func main() {
 		defConverter = cfg.Converter
 	}
 
+	defSTT := cfg.STT
+	if v := os.Getenv("GLADYSS_STT"); v != "" {
+		defSTT = v
+	}
+
 	addr := flag.String("addr", defAddr, "listen address")
 	voice := flag.String("voice", defVoice, "voice: the 26 from the Pocket TTS catalog or a cloned voice from voix/ (see README)")
 	player := flag.String("player", defPlayer, "audio player receiving PCM on stdin")
@@ -135,6 +141,8 @@ func main() {
 		"model end-of-speech detection threshold: higher means it keeps going longer (see README)")
 	idleTimeout := flag.Duration("idle-timeout", defIdleTimeout,
 		"idle delay before the model is unloaded (0 to never unload)")
+	sttDir := flag.String("stt", defSTT,
+		"speech to text model directory (Kyutai stt-1b-en_fr); empty disables /v1/audio/transcriptions")
 	installerVoix := flag.Bool("installer-voix", false,
 		"télécharge les poids Pocket TTS manquants dans le cache Hugging Face, puis sort")
 	flag.Parse()
@@ -180,12 +188,21 @@ func main() {
 	}, *idleTimeout)
 	defer engine.Close()
 
+	// La transcription suit le même principe : modèle chargé à la première
+	// demande, libéré après la même inactivité que la synthèse.
+	var transcripteur Transcriber
+	if *sttDir != "" {
+		td := NouveauTranscripteurDiffere(*sttDir, *idleTimeout)
+		defer td.Close()
+		transcripteur = td
+	}
+
 	controller := synthese.NouveauControleur(engine)
 	controller.Start()
 
 	server := &http.Server{
 		Addr:              *addr,
-		Handler:           logRequests(newServer(controller, engine, *voice, engine.Voices, *speed, *pitch)),
+		Handler:           logRequests(newServer(controller, engine, *voice, engine.Voices, *speed, *pitch, transcripteur)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -193,7 +210,7 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("listening on http://%s — POST /say, /v1/audio/speech, /skip, /stop, GET /queue, /voices", *addr)
+		log.Printf("listening on http://%s — POST /say, /v1/audio/speech, /v1/audio/transcriptions, /skip, /stop, GET /queue, /voices", *addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}

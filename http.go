@@ -94,7 +94,7 @@ func (s settings) normalize(u synthese.Enonce, freeVoice bool) (synthese.Enonce,
 // une liste vide désactive la validation — notamment tant que le moteur
 // paresseux n'a pas encore démarré. synth peut être nil : /v1/audio/speech
 // répond alors 503, les routes de lecture restent servies.
-func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, knownVoices func() []string, defaultSpeed, defaultPitch float64) http.Handler {
+func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, knownVoices func() []string, defaultSpeed, defaultPitch float64, stt Transcriber) http.Handler {
 	mux := http.NewServeMux()
 	s := settings{
 		defaultVoice: defaultVoice,
@@ -132,6 +132,7 @@ func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, k
 
 	// Synthèse compatible OpenAI : rend l'audio au client au lieu de le jouer.
 	mux.HandleFunc("/v1/audio/speech", speech(synth, s))
+	mux.HandleFunc("/v1/audio/transcriptions", transcriptions(stt))
 
 	mux.HandleFunc("/skip", func(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"interrupted": c.Skip()})

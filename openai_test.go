@@ -62,7 +62,7 @@ func serveurAvecSynthese(t *testing.T, duree time.Duration) (http.Handler, *fake
 	c.Start()
 	t.Cleanup(c.Close)
 	synth := &fakeSynth{pcm: []byte{1, 2, 3, 4, 5, 6}, sampleRate: 24000}
-	h := newServer(c, synth, "estelle", func() []string { return []string{"estelle", "jean", "alba"} }, 1.0, 1.0)
+	h := newServer(c, synth, "estelle", func() []string { return []string{"estelle", "jean", "alba"} }, 1.0, 1.0, nil)
 	return h, sp, c, synth
 }
 
@@ -267,7 +267,7 @@ func TestSpeechRepond503SansMoteurDeSynthese(t *testing.T) {
 	c := synthese.NouveauControleur(sp)
 	c.Start()
 	t.Cleanup(c.Close)
-	h := newServer(c, nil, "estelle", func() []string { return nil }, 1.0, 1.0)
+	h := newServer(c, nil, "estelle", func() []string { return nil }, 1.0, 1.0, nil)
 
 	rec := appelJSON(t, h, "/v1/audio/speech", `{"input":"bonjour"}`)
 	if rec.Code != http.StatusServiceUnavailable {
