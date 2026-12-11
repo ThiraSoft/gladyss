@@ -288,3 +288,64 @@ func TestTranscriptionGardeLeDernierMot(t *testing.T) {
 		t.Fatalf("fin perdue : %q", texte)
 	}
 }
+
+// Close pendant une transcription (arrêt du service) : le modèle n'est fermé
+// qu'à la fin de celle-ci, et une demande arrivée après Close est refusée sans
+// rouvrir de modèle.
+func TestTranscripteurCloseAttendLaFin(t *testing.T) {
+	var c compteurs
+	tr := nouveauTranscripteur(fabrique(&c, 80*time.Millisecond), time.Hour)
+
+	fini := make(chan error, 1)
+	go func() {
+		_, err := tr.Transcribe(context.Background(), []byte("x"))
+		fini <- err
+	}()
+	time.Sleep(40 * time.Millisecond) // chargement fait, transcription en cours
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-fini; err != nil {
+		t.Fatalf("transcription en cours: %v", err)
+	}
+	if c.fermeEnCours.Load() {
+		t.Fatal("modèle fermé pendant une transcription")
+	}
+	if n := c.fermes.Load(); n != 1 {
+		t.Fatalf("modèle fermé %d fois, want 1 à la fin de la transcription", n)
+	}
+	if _, err := tr.Transcribe(context.Background(), []byte("x")); err == nil {
+		t.Fatal("Transcribe après Close a réussi")
+	}
+	if n := c.ouverts.Load(); n != 1 {
+		t.Fatalf("modèle ouvert %d fois, want 1 (pas de réouverture après Close)", n)
+	}
+	if err := tr.Close(); err != nil { // second appel sans panique
+		t.Fatal(err)
+	}
+}
+
+// Un client qui annule (le bouton « annuler » du téléphone) doit arrêter le
+// calcul, pas le laisser tourner jusqu'au bout de l'audio.
+func TestTranscriptionAnnuleeSArrete(t *testing.T) {
+	dir := os.Getenv("GLADYSS_STT")
+	if dir == "" {
+		t.Skip("GLADYSS_STT non défini : pas de modèle de transcription")
+	}
+	audio, err := os.ReadFile("testdata/fin-abrupte.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := NouveauTranscripteurDiffere(dir, 0)
+	defer tr.Close()
+	if _, err := tr.Transcribe(context.Background(), []byte{}); err == nil {
+		t.Log("audio vide accepté") // charge le modèle hors chrono
+	}
+	ctx, annuler := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer annuler()
+	debut := time.Now()
+	tr.Transcribe(ctx, audio)
+	if d := time.Since(debut); d > 2*time.Second {
+		t.Fatalf("transcription annulée à 0,3 s mais rendue après %s", d)
+	}
+}

@@ -32,6 +32,9 @@ type modele interface {
 // la faute du client.
 var errChargement = errors.New("speech to text model failed to load")
 
+// errFerme répond aux demandes arrivées après l'arrêt du service.
+var errFerme = fmt.Errorf("%w: service shutting down", errChargement)
+
 // TranscripteurDiffere charge le modèle à la première transcription et le
 // décharge après idleTimeout sans activité.
 type TranscripteurDiffere struct {
@@ -41,7 +44,8 @@ type TranscripteurDiffere struct {
 	mu      sync.Mutex
 	actif   modele
 	dernier time.Time
-	enCours int // transcriptions en cours
+	enCours int  // transcriptions en cours
+	ferme   bool // Close a été appelé : plus de chargement
 
 	quit chan struct{}
 	wg   sync.WaitGroup
@@ -88,6 +92,10 @@ func (t *TranscripteurDiffere) surveiller(periode time.Duration) {
 // pris pendant le chargement pour qu'un seul appel charge le modèle.
 func (t *TranscripteurDiffere) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	t.mu.Lock()
+	if t.ferme {
+		t.mu.Unlock()
+		return "", errFerme
+	}
 	if t.actif == nil {
 		m, err := t.ouvrir()
 		if err != nil {
@@ -105,18 +113,35 @@ func (t *TranscripteurDiffere) Transcribe(ctx context.Context, audio []byte) (st
 	t.mu.Lock()
 	t.enCours--
 	t.dernier = time.Now()
+	// Close est passé pendant la transcription : c'est la dernière en cours
+	// qui ferme le modèle, jamais Close sous ses pieds.
+	if t.ferme && t.enCours == 0 && t.actif != nil {
+		_ = t.actif.Close()
+		t.actif = nil
+	}
 	t.mu.Unlock()
 	return texte, err
 }
 
-// Close arrête la surveillance et ferme le modèle chargé.
+// Close arrête la surveillance et ferme le modèle chargé. Une transcription en
+// cours garde le modèle jusqu'à sa fin et le ferme elle-même : à l'arrêt du
+// service, Close ne doit ni attendre une transcription de 40 s ni libérer des
+// poids encore lus. Un second appel ne fait rien.
 func (t *TranscripteurDiffere) Close() error {
+	t.mu.Lock()
+	if t.ferme {
+		t.mu.Unlock()
+		return nil
+	}
+	t.ferme = true
+	t.mu.Unlock()
+
 	close(t.quit)
 	t.wg.Wait()
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.actif == nil {
+	if t.actif == nil || t.enCours > 0 {
 		return nil
 	}
 	err := t.actif.Close()
@@ -165,7 +190,17 @@ func (b modeleSTT) Transcribe(ctx context.Context, audio []byte) (string, error)
 			sb.WriteString(seg.Text)
 		}
 	}()
-	live.Write(mono)
+	// Par blocs d'une seconde : Live.Write ne regarde pas le contexte, et un
+	// client qui annule (le bouton « annuler » du téléphone) laisserait sinon
+	// tourner le calcul jusqu'au bout de l'audio.
+	for debut := 0; debut < len(mono) && ctx.Err() == nil; debut += stt.SampleRate {
+		live.Write(mono[debut:min(debut+stt.SampleRate, len(mono))])
+	}
+	if ctx.Err() != nil {
+		_ = live.Close()
+		<-fini
+		return "", ctx.Err()
+	}
 	if err := live.Close(); err != nil {
 		return "", err
 	}
