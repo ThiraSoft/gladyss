@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"time"
 
 	"github.com/ThiraSoft/golem/stt"
 )
@@ -124,8 +124,13 @@ func (b modeleSTT) Stream(ctx context.Context, pcm io.Reader, segment func(strin
 // {"text":…} par segment puis {"final":…} (ou {"error":…}). Une seule à la
 // fois : le modèle tient à peine le temps réel, deux flux prendraient du
 // retard.
+// attenteFlux est le temps qu'une transcription en direct attend la fin de
+// la précédente avant le 409 : celle qu'on vient d'annuler pour reprendre
+// met un instant à se fermer (le modèle vide sa fin).
+var attenteFlux = 2 * time.Second
+
 func transcriptionsFlux(t TranscripteurFlux) http.HandlerFunc {
-	var occupe atomic.Bool
+	place := make(chan struct{}, 1)
 	return func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			respondError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -141,11 +146,18 @@ func transcriptionsFlux(t TranscripteurFlux) http.HandlerFunc {
 			respondError(w, http.StatusBadRequest, fmt.Sprintf("rate must be %d", stt.SampleRate))
 			return
 		}
-		if !occupe.CompareAndSwap(false, true) {
+		attente := time.NewTimer(attenteFlux)
+		select {
+		case place <- struct{}{}:
+			attente.Stop()
+		case <-attente.C:
 			respondError(w, http.StatusConflict, "a live transcription is already running")
 			return
+		case <-req.Context().Done():
+			attente.Stop()
+			return
 		}
-		defer occupe.Store(false)
+		defer func() { <-place }()
 
 		// HTTP/1 : sans cela, écrire la réponse couperait la lecture du corps.
 		rc := http.NewResponseController(w)

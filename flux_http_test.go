@@ -100,6 +100,8 @@ func TestFluxSegmentsAvantLaFin(t *testing.T) {
 }
 
 func TestFluxOccupe(t *testing.T) {
+	defer func(d time.Duration) { attenteFlux = d }(attenteFlux)
+	attenteFlux = 50 * time.Millisecond
 	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}))
 	defer srv.Close()
 	pw, resp := ouvrirFlux(t, context.Background(), srv.URL)
@@ -235,5 +237,31 @@ func TestFluxMonteDansLeServeur(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("sans stt: code %d", resp2.StatusCode)
+	}
+}
+
+// Annuler puis reparler aussitôt : le second flux attend que le premier ait
+// fini de se fermer, au lieu d'un 409.
+func TestFluxAttendLaPlace(t *testing.T) {
+	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}))
+	defer srv.Close()
+	pw, resp := ouvrirFlux(t, context.Background(), srv.URL)
+	defer resp.Body.Close()
+
+	code := make(chan int, 1)
+	go func() {
+		r, err := http.Post(srv.URL, "application/octet-stream", strings.NewReader("x"))
+		if err != nil {
+			code <- 0
+			return
+		}
+		r.Body.Close()
+		code <- r.StatusCode
+	}()
+	time.Sleep(300 * time.Millisecond)
+	pw.Close()
+	io.Copy(io.Discard, resp.Body)
+	if c := <-code; c != http.StatusOK {
+		t.Fatalf("second flux: code %d, want 200", c)
 	}
 }

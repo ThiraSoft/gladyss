@@ -379,8 +379,9 @@ ffmpeg -i phrase.wav -f s16le -ac 1 -ar 24000 - |
 
 `rate` est facultatif, mais toute autre valeur que 24000 donne un 400. Une
 erreur avant le début répond par un statut (503 sans modèle configuré, 409
-si une transcription en direct tourne déjà : une seule à la fois, le modèle
-tient à peine le temps réel) ; une erreur après le début (modèle qui ne se
+si une transcription en direct tourne encore après 2 s d'attente : une seule
+à la fois, le modèle tient à peine le temps réel ; l'attente laisse finir de
+se fermer celle qu'on vient d'annuler pour reprendre) ; une erreur après le début (modèle qui ne se
 charge pas, audio de plus de 10 min) termine par une ligne `{"error":"…"}`
 au lieu de `final`. Comme pour la route par fichier, une seconde de silence
 est ajoutée à la fin. Un client qui coupe arrête la transcription aussitôt.
