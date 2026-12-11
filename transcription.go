@@ -26,6 +26,7 @@ type Transcriber interface {
 // modele est le modèle chargé : il sait transcrire et se fermer.
 type modele interface {
 	Transcribe(ctx context.Context, audio []byte) (string, error)
+	Stream(ctx context.Context, pcm io.Reader, segment func(string)) (string, error)
 	Close() error
 }
 
@@ -89,41 +90,50 @@ func (t *TranscripteurDiffere) surveiller(periode time.Duration) {
 	}
 }
 
-// Transcribe charge le modèle si besoin puis transcrit audio. Le verrou reste
-// pris pendant le chargement pour qu'un seul appel charge le modèle.
+// Transcribe charge le modèle si besoin puis transcrit audio.
 func (t *TranscripteurDiffere) Transcribe(ctx context.Context, audio []byte) (string, error) {
+	m, err := t.prendre()
+	if err != nil {
+		return "", err
+	}
+	defer t.rendre()
+	return transcrireSansPanique(ctx, m, audio)
+}
+
+// prendre charge le modèle si besoin et compte une transcription en cours.
+// Le verrou reste pris pendant le chargement pour qu'un seul appel charge le
+// modèle. Chaque prendre réussi doit être suivi d'un rendre.
+func (t *TranscripteurDiffere) prendre() (modele, error) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.ferme {
-		t.mu.Unlock()
-		return "", errFerme
+		return nil, errFerme
 	}
 	if t.actif == nil {
 		m, err := t.ouvrir()
 		if err != nil {
-			t.mu.Unlock()
-			return "", fmt.Errorf("%w: %v", errChargement, err)
+			return nil, fmt.Errorf("%w: %v", errChargement, err)
 		}
 		t.actif = m
 	}
-	m := t.actif
 	t.enCours++
-	t.mu.Unlock()
+	return t.actif, nil
+}
 
-	// En defer : une panique du décodeur ne doit pas laisser enCours à 1, ce
-	// qui garderait le modèle chargé pour toujours.
-	defer func() {
-		t.mu.Lock()
-		t.enCours--
-		t.dernier = time.Now()
-		// Close est passé pendant la transcription : c'est la dernière en
-		// cours qui ferme le modèle, jamais Close sous ses pieds.
-		if t.ferme && t.enCours == 0 && t.actif != nil {
-			_ = t.actif.Close()
-			t.actif = nil
-		}
-		t.mu.Unlock()
-	}()
-	return transcrireSansPanique(ctx, m, audio)
+// rendre termine une transcription commencée par prendre. Il est en defer :
+// une panique du décodeur ne doit pas laisser enCours à 1, ce qui garderait
+// le modèle chargé pour toujours.
+func (t *TranscripteurDiffere) rendre() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.enCours--
+	t.dernier = time.Now()
+	// Close est passé pendant la transcription : c'est la dernière en
+	// cours qui ferme le modèle, jamais Close sous ses pieds.
+	if t.ferme && t.enCours == 0 && t.actif != nil {
+		_ = t.actif.Close()
+		t.actif = nil
+	}
 }
 
 // transcrireSansPanique rend en erreur une panique du modèle : les décodeurs
