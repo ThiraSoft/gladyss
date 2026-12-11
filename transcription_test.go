@@ -345,7 +345,9 @@ func TestTranscriptionAnnuleeSArrete(t *testing.T) {
 	defer annuler()
 	debut := time.Now()
 	tr.Transcribe(ctx, audio)
-	if d := time.Since(debut); d > 2*time.Second {
+	// Sans annulation, cet audio prend ~9 s (~36 s sous -race). Annulé, il
+	// reste au plus le bloc d'une seconde en cours (~1 s, ~4 s sous -race).
+	if d := time.Since(debut); d > 5*time.Second {
 		t.Fatalf("transcription annulée à 0,3 s mais rendue après %s", d)
 	}
 }
