@@ -1,7 +1,8 @@
-# gladyss — service de synthèse vocale française, 100 % local
+# gladyss — service de voix française, 100 % local
 
 Un serveur HTTP sans authentification qui lit à voix haute, sur les haut-parleurs
-de la machine, le texte qu'on lui envoie. Les demandes sont mises en file et lues
+de la machine, le texte qu'on lui envoie, et qui transcrit en texte l'audio
+qu'on lui envoie (cf. « Transcription »). Les demandes sont mises en file et lues
 une par une, dans l'ordre d'arrivée.
 
 La synthèse tourne entièrement en local via **Kyutai Pocket TTS**, dont
@@ -300,6 +301,54 @@ Attention à son client HTTP, dont le timeout est de 10 s : la synthèse tourne 
 ~2,7× le temps réel, donc un énoncé de plus de ~25 s de parole sera coupé côté
 Nova, pas ici.
 
+### Transcription — `/v1/audio/transcriptions`
+
+Le sens inverse : un fichier audio en entrée, le texte en sortie. La route suit
+le contrat de l'API OpenAI du même nom, comme `golem-server -stt`.
+
+```bash
+curl localhost:8420/v1/audio/transcriptions -F file=@phrase.wav -F model=stt
+# {"text":"Les tests passent tous, il reste à vérifier sur le téléphone."}
+```
+
+| Champ multipart | |
+|---|---|
+| `file` | l'audio, obligatoire : WAV, MP3 ou FLAC, toute fréquence, mono ou stéréo ; 32 Mio au plus |
+| `model` | accepté puis ignoré : un seul modèle |
+
+Le modèle est Kyutai `stt-1b-en_fr` (français et anglais), exécuté par le
+paquet `stt` de golem. Il n'est pas installé par `install.sh` : le télécharger
+une fois, puis donner son répertoire à gladyss (`-stt`, `GLADYSS_STT` ou
+`"stt"` dans `config.json`).
+
+```bash
+huggingface-cli download kyutai/stt-1b-en_fr --local-dir ~/models/stt-1b-en_fr
+```
+
+Sans répertoire configuré, la route répond 503 et le reste du service marche
+comme avant. Comme la synthèse, le modèle n'est chargé qu'à la première
+demande et libéré après `idle_timeout` d'inactivité, jamais pendant une
+transcription. Un audio illisible donne un 400 avec le message du décodeur ;
+du silence donne `{"text":""}`.
+
+Pas de flux dans cette version : le texte arrive quand tout l'audio a été lu.
+gladyss ajoute une seconde de silence après l'audio reçu, sans quoi un
+enregistrement coupé net sur un mot perdait sa fin (« nouvelle versi »).
+
+Mesuré sur l'i7-9700K, réglage par défaut (4 cœurs, nice 10) :
+
+| audio | temps de réponse | vitesse | cœurs occupés |
+|---|---|---|---|
+| 3,9 s | 3,3 s | 1,2× le temps réel | 3,3 |
+| 13,9 s | 8,9 s | 1,6× | 3,2 |
+| premier appel (chargement) | + 1,7 s | | |
+
+Le coût fixe (la demi-seconde d'amorce du modèle et la seconde de silence
+finale) pèse sur les phrases courtes. Passer à 8 cœurs ne gagne que 7 % : la
+transcription avance trame par trame et plafonne vite. Synthèse et
+transcription ont chacune leur modèle (environ 4 Gio résidents les deux
+chargés) et peuvent tourner en même temps.
+
 ## Configuration & Options
 
 Le service résout sa configuration dans l'ordre suivant :
@@ -314,7 +363,8 @@ Exemple de fichier `~/.config/gladyss/config.json` :
   "voice": "gladyss",
   "speed": 1.1,
   "pitch": 1.0,
-  "idle_timeout": "15m"
+  "idle_timeout": "15m",
+  "stt": "/home/moi/models/stt-1b-en_fr"
 }
 ```
 
@@ -329,6 +379,7 @@ Exemple de fichier `~/.config/gladyss/config.json` :
 -idle-timeout 15m          délai d'inactivité avant déchargement du modèle
 -player  ffplay            lecteur audio recevant du PCM sur stdin
 -converter ffmpeg          applique les filtres hors lecture (/v1/audio/speech)
+-stt     (vide)            répertoire du modèle de transcription ; vide, /v1/audio/transcriptions répond 503
 ```
 
 Kyutai publie 26 voix officielles : `alba`, `anna`, `azelma`, `bill_boerst`,
