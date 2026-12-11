@@ -813,6 +813,30 @@ débit à l'exécution plutôt que de le supposer — un `speed 1.1` passe en fl
 direct sur M3, et désormais aussi sur le i7, dont le débit est passé de 1,19× à
 2,2×.
 
+### Charge du processeur
+
+La synthèse est en Go pur, sur le processeur seul, et prend tous les cœurs
+qu'on lui laisse. Elle plafonne pourtant sur la mémoire bien avant : sur le
+i7-9700K (8 cœurs sans hyperthreading), une phrase de 14 s donne
+
+| cœurs (`GOMAXPROCS`) | cœurs occupés | vitesse de synthèse |
+|---|---|---|
+| 8 | 7,8 | 2,4× le temps réel |
+| 4 | 3,4 | 2,0× |
+| 3 | 2,7 | 1,8× |
+| 2 | 1,8 | 1,5× |
+
+Le service ne prend donc par défaut que **la moitié des cœurs** (au moins deux),
+et se met à la priorité **nice 10** au démarrage : il reste plus rapide que la
+parole, et le reste de la machine passe devant lui. Le journal le dit au
+lancement (`synthesis on 4 cores, nice 10`).
+
+- `GOMAXPROCS=n` dans l'environnement impose `n` cœurs, tous avec
+  `GOMAXPROCS=8` sur cette machine.
+- `GLADYSS_NICE=n` change la priorité (0 à 19), `GLADYSS_NICE=0` n'y touche pas.
+  Le service ne remonte jamais une priorité déjà plus basse, une unité systemd
+  avec `Nice=15` par exemple.
+
 ## Limites connues
 
 - **Une seule instance de lecture.** C'est voulu : le service parle sur des

@@ -139,6 +139,9 @@ func main() {
 		"télécharge les poids Pocket TTS manquants dans le cache Hugging Face, puis sort")
 	flag.Parse()
 
+	coeurs, nice := reglerProcesseur()
+	log.Printf("synthesis on %d cores, nice %d", coeurs, nice)
+
 	// --installer-voix ne fait que garantir le cache : pas de service, pas de
 	// moteur ouvert. install.sh délègue cette étape ici plutôt que de la
 	// dupliquer en curl.
