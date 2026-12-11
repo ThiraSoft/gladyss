@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -261,5 +262,29 @@ func TestTranscriptionsModeleNeSeChargePas(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "pas de poids") {
 		t.Errorf("corps = %s", rec.Body)
+	}
+}
+
+// Un enregistrement coupé net sur un mot (le tap du téléphone, ou la synthèse
+// qui finit sans silence) : le dernier mot doit sortir quand même. Le vidage
+// de golem (0,5 s de silence) ne suffit pas, gladyss en ajoute.
+// Avec le vrai modèle : passé si GLADYSS_STT ne désigne pas son répertoire.
+func TestTranscriptionGardeLeDernierMot(t *testing.T) {
+	dir := os.Getenv("GLADYSS_STT")
+	if dir == "" {
+		t.Skip("GLADYSS_STT non défini : pas de modèle de transcription")
+	}
+	audio, err := os.ReadFile("testdata/fin-abrupte.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := NouveauTranscripteurDiffere(dir, 0)
+	defer tr.Close()
+	texte, err := tr.Transcribe(context.Background(), audio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(strings.TrimRight(texte, ". "), "nouvelle version") {
+		t.Fatalf("fin perdue : %q", texte)
 	}
 }

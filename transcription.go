@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ThiraSoft/golem/audio/decode"
+	"github.com/ThiraSoft/golem/audio/resample"
 	"github.com/ThiraSoft/golem/stt"
 )
 
@@ -139,12 +142,35 @@ func NouveauTranscripteurDiffere(dir string, idleTimeout time.Duration) *Transcr
 // modeleSTT adapte un stt.Model de golem à l'interface modele.
 type modeleSTT struct{ m *stt.Model }
 
+// silenceFinal est ajouté après l'audio reçu. Le vidage de golem (0,5 s) ne
+// suffit pas quand l'enregistrement s'arrête net sur un mot : le tap qui
+// termine l'enregistrement sur le téléphone, ou une synthèse sans silence
+// final, et le dernier mot sortait coupé (« nouvelle versi »).
+const silenceFinal = time.Second
+
 func (b modeleSTT) Transcribe(ctx context.Context, audio []byte) (string, error) {
-	var sb strings.Builder
-	err := b.m.TranscribeStream(ctx, audio, func(seg stt.Segment) {
-		sb.WriteString(seg.Text)
-	})
+	samples, rate, channels, err := decode.Decode(bytes.NewReader(audio))
 	if err != nil {
+		return "", err
+	}
+	mono := resample.To(resample.Mono(samples, channels), rate, stt.SampleRate)
+	mono = append(mono, make([]float32, int(silenceFinal.Seconds()*stt.SampleRate))...)
+
+	live := b.m.Stream(ctx)
+	var sb strings.Builder
+	fini := make(chan struct{})
+	go func() {
+		defer close(fini)
+		for seg := range live.Text() {
+			sb.WriteString(seg.Text)
+		}
+	}()
+	live.Write(mono)
+	if err := live.Close(); err != nil {
+		return "", err
+	}
+	<-fini
+	if err := live.Err(); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(sb.String()), nil
