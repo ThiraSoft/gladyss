@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThiraSoft/gladyss/audio/autotune"
 	"github.com/ThiraSoft/gladyss/synthese"
 )
 
@@ -27,6 +28,7 @@ type fakeSpeaker struct {
 	vitesses  []float64
 	pitchs    []float64
 	effets    [][]synthese.Effect
+	autotunes []*autotune.Params
 }
 
 func newFakeSpeaker(duree time.Duration) *fakeSpeaker {
@@ -40,6 +42,7 @@ func (f *fakeSpeaker) Speak(ctx context.Context, e synthese.Enonce) error {
 	f.vitesses = append(f.vitesses, e.Speed)
 	f.pitchs = append(f.pitchs, e.Pitch)
 	f.effets = append(f.effets, e.Effects)
+	f.autotunes = append(f.autotunes, e.Autotune)
 	f.enCours++
 	if f.enCours > 1 {
 		f.chevauche = true
@@ -100,6 +103,12 @@ func (f *fakeSpeaker) effetsDemandes() [][]synthese.Effect {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([][]synthese.Effect(nil), f.effets...)
+}
+
+func (f *fakeSpeaker) autotunesDemandes() []*autotune.Params {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*autotune.Params(nil), f.autotunes...)
 }
 
 func (f *fakeSpeaker) interrompus() []string {

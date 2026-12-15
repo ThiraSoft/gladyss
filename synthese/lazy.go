@@ -90,6 +90,16 @@ func (m *Differe) Speak(ctx context.Context, e Enonce) error {
 	return err
 }
 
+// Preparer réveille le moteur et charge ce dont l'énoncé aura besoin
+// (cf. Moteur.Preparer).
+func (m *Differe) Preparer(e Enonce) error {
+	engine, err := m.ensureStarted()
+	if err != nil {
+		return err
+	}
+	return engine.Preparer(e)
+}
+
 func (m *Differe) SynthesizeTo(ctx context.Context, e Enonce, out io.Writer) (int, error) {
 	engine, err := m.ensureStarted()
 	if err != nil {
@@ -142,8 +152,10 @@ func (m *Differe) unloadIfIdle() {
 	if m.active == nil || time.Since(m.lastUsed) < m.idleTimeout {
 		return
 	}
+	if !m.active.FermerSiLibre() {
+		return // un énoncé plus long que le délai : au prochain tour
+	}
 	log.Printf("engine unloaded after %s of inactivity", m.idleTimeout)
-	_ = m.active.Close()
 	m.active = nil
 }
 

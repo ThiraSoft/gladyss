@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ThiraSoft/gladyss/audio/autotune"
 	"github.com/ThiraSoft/gladyss/synthese"
 )
 
@@ -28,6 +30,36 @@ type settings struct {
 	knownVoices  func() []string
 	defaultSpeed float64
 	defaultPitch float64
+	// defaultAutotune est l'autotune de la config, éteint ou non ; une requête
+	// n'en change que ce qu'elle nomme.
+	defaultAutotune autotune.Params
+	// defaultEngine est le moteur des énoncés qui n'en nomment pas.
+	defaultEngine string
+	// qwenVoices liste les voix de Qwen3-TTS ; nil quand le moteur n'est pas
+	// configuré. qwenVoice est sa voix par défaut.
+	qwenVoices func() []string
+	qwenVoice  string
+	// prepare, quand il y en a un, charge avant d'accepter (cf. serverOptions).
+	prepare func(synthese.Enonce) error
+}
+
+// preparer charge ce dont l'énoncé aura besoin. Une voix absente ou
+// inutilisable est un 400 ; tout autre échec un 503 : le service est là, pas
+// le moteur demandé.
+func (s settings) preparer(w http.ResponseWriter, u synthese.Enonce) bool {
+	if s.prepare == nil {
+		return true
+	}
+	if err := s.prepare(u); err != nil {
+		code := http.StatusServiceUnavailable
+		var ev *synthese.ErreurVoix
+		if errors.As(err, &ev) {
+			code = http.StatusBadRequest
+		}
+		respondError(w, code, err.Error())
+		return false
+	}
+	return true
 }
 
 // normalize nettoie le texte de l'énoncé, le complète avec les défauts du
@@ -48,14 +80,43 @@ func (s settings) normalize(u synthese.Enonce, freeVoice bool) (synthese.Enonce,
 		return u, errUnspeakableText
 	}
 
+	if !synthese.ValiderMoteur(u.Engine) {
+		return u, textError(fmt.Sprintf("unknown engine %q — available engines: %s, %s",
+			u.Engine, synthese.MoteurPocket, synthese.MoteurQwen))
+	}
+	if u.Engine == "" {
+		u.Engine = s.defaultEngine
+	}
+	if u.Engine == "" {
+		u.Engine = synthese.MoteurPocket
+	}
+	defaultVoice, knownVoices := s.defaultVoice, s.knownVoices
+	if u.Engine == synthese.MoteurQwen {
+		if s.qwenVoices == nil {
+			return u, textError("engine qwen is not configured on this service")
+		}
+		defaultVoice, knownVoices = s.qwenVoice, s.qwenVoices
+	}
 	if u.Voice == "" {
-		u.Voice = s.defaultVoice
+		u.Voice = defaultVoice
 	}
 	if u.Speed == 0 {
 		u.Speed = s.defaultSpeed
 	}
 	if u.Pitch == 0 {
 		u.Pitch = s.defaultPitch
+	}
+	if u.Autotune == nil {
+		at := s.defaultAutotune
+		if u.Reglage != nil {
+			at = u.Reglage.Apply(at)
+		}
+		u.Autotune, u.Reglage = &at, nil
+	}
+	if u.Autotune.Enabled {
+		if err := u.Autotune.Validate(); err != nil {
+			return u, textError(err.Error())
+		}
 	}
 
 	if !synthese.ValiderVitesse(u.Speed) {
@@ -66,12 +127,12 @@ func (s settings) normalize(u synthese.Enonce, freeVoice bool) (synthese.Enonce,
 		return u, textError(fmt.Sprintf(
 			"pitch %v out of bounds: expected between %v and %v", u.Pitch, synthese.PitchMin, synthese.PitchMax))
 	}
-	if knownVoices := s.knownVoices(); len(knownVoices) > 0 && !slices.Contains(knownVoices, u.Voice) {
+	if known := knownVoices(); len(known) > 0 && !slices.Contains(known, u.Voice) {
 		if !freeVoice {
 			return u, textError(fmt.Sprintf(
-				"unknown voice %q — available voices: %s", u.Voice, strings.Join(knownVoices, ", ")))
+				"unknown %s voice %q — available voices: %s", u.Engine, u.Voice, strings.Join(known, ", ")))
 		}
-		u.Voice = s.defaultVoice
+		u.Voice = defaultVoice
 	}
 
 	for _, effect := range u.Effects {
@@ -95,25 +156,61 @@ func (s settings) normalize(u synthese.Enonce, freeVoice bool) (synthese.Enonce,
 // paresseux n'a pas encore démarré. synth peut être nil : /v1/audio/speech
 // répond alors 503, les routes de lecture restent servies.
 func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, knownVoices func() []string, defaultSpeed, defaultPitch float64, stt Transcriber) http.Handler {
+	return newServerAutotune(c, synth, defaultVoice, knownVoices, defaultSpeed, defaultPitch, autotuneOff(), stt)
+}
+
+// serverOptions est ce que newServer ne prend pas en arguments : l'autotune
+// et le second moteur.
+type serverOptions struct {
+	autotune      autotune.Params
+	defaultEngine string
+	qwenVoices    func() []string // nil : pas de Qwen3-TTS
+	qwenVoice     string
+	// prepare charge ce dont un énoncé aura besoin avant qu'on l'accepte :
+	// une carte pleine se dit à la requête. nil : rien à préparer.
+	prepare func(synthese.Enonce) error
+}
+
+// autotuneOff rend les réglages de Nova, effet éteint : l'autotune d'un
+// service qui n'en a pas configuré.
+func autotuneOff() autotune.Params {
+	p := autotune.Nova()
+	p.Enabled = false
+	return p
+}
+
+// newServerAutotune est newServer avec l'autotune par défaut du service.
+func newServerAutotune(c *synthese.Controleur, synth Synthesizer, defaultVoice string, knownVoices func() []string, defaultSpeed, defaultPitch float64, defaultAutotune autotune.Params, stt Transcriber) http.Handler {
+	return newServerWith(c, synth, defaultVoice, knownVoices, defaultSpeed, defaultPitch, serverOptions{autotune: defaultAutotune}, stt)
+}
+
+func newServerWith(c *synthese.Controleur, synth Synthesizer, defaultVoice string, knownVoices func() []string, defaultSpeed, defaultPitch float64, o serverOptions, stt Transcriber) http.Handler {
 	mux := http.NewServeMux()
 	s := settings{
-		defaultVoice: defaultVoice,
-		knownVoices:  knownVoices,
-		defaultSpeed: defaultSpeed,
-		defaultPitch: defaultPitch,
+		defaultVoice:    defaultVoice,
+		knownVoices:     knownVoices,
+		defaultSpeed:    defaultSpeed,
+		defaultPitch:    defaultPitch,
+		defaultAutotune: o.autotune,
+		defaultEngine:   o.defaultEngine,
+		qwenVoices:      o.qwenVoices,
+		qwenVoice:       o.qwenVoice,
+		prepare:         o.prepare,
 	}
 
 	handleSay := func(w http.ResponseWriter, r *http.Request) {
-		text, voice, speed, pitch, effects, err := extractUtterance(r)
+		utterance, err := extractUtterance(r)
 		if err != nil {
 			respondError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 
-		utterance, err := s.normalize(
-			synthese.Enonce{Text: text, Voice: voice, Speed: speed, Pitch: pitch, Effects: effects}, false)
+		utterance, err = s.normalize(utterance, false)
 		if err != nil {
 			respondError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !s.preparer(w, utterance) {
 			return
 		}
 
@@ -124,6 +221,8 @@ func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, k
 			"speed":    utterance.Speed,
 			"pitch":    utterance.Pitch,
 			"effects":  utterance.Effects,
+			"autotune": utterance.Autotune,
+			"engine":   utterance.Engine,
 		})
 	}
 	mux.HandleFunc("/say", handleSay)
@@ -180,27 +279,30 @@ func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, k
 // sont les mêmes pour /say et pour /say/stream, où ils valent pour tout le
 // flux : c'est la seule forme qu'un corps versé au fil de l'eau laisse encore
 // disponible.
-func extractOptions(r *http.Request) (voice string, speed, pitch float64, effects []synthese.Effect, err error) {
-	voice = strings.TrimSpace(r.URL.Query().Get("voice"))
+func extractOptions(r *http.Request) (synthese.Enonce, error) {
+	q := r.URL.Query()
+	u := synthese.Enonce{Voice: strings.TrimSpace(q.Get("voice")), Engine: strings.TrimSpace(q.Get("engine"))}
 
-	if raw := strings.TrimSpace(r.URL.Query().Get("speed")); raw != "" {
-		speed, err = strconv.ParseFloat(raw, 64)
+	if raw := strings.TrimSpace(q.Get("speed")); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
-			return voice, 0, 0, nil, textError(fmt.Sprintf("unreadable speed: %q", raw))
+			return u, textError(fmt.Sprintf("unreadable speed: %q", raw))
 		}
+		u.Speed = v
 	}
-	if raw := strings.TrimSpace(r.URL.Query().Get("pitch")); raw != "" {
-		pitch, err = strconv.ParseFloat(raw, 64)
+	if raw := strings.TrimSpace(q.Get("pitch")); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
-			return voice, speed, 0, nil, textError(fmt.Sprintf("unreadable pitch: %q", raw))
+			return u, textError(fmt.Sprintf("unreadable pitch: %q", raw))
 		}
+		u.Pitch = v
 	}
 
 	// ?fx=robot,vibrato — raccourci en ligne de commande, force nominale.
-	if raw := strings.TrimSpace(r.URL.Query().Get("fx")); raw != "" {
+	if raw := strings.TrimSpace(q.Get("fx")); raw != "" {
 		for _, name := range strings.Split(raw, ",") {
 			if name = strings.TrimSpace(name); name != "" {
-				effects = append(effects, synthese.Effect{Name: name})
+				u.Effects = append(u.Effects, synthese.Effect{Name: name})
 			}
 		}
 	}
@@ -209,69 +311,94 @@ func extractOptions(r *http.Request) (voice string, speed, pitch float64, effect
 	// effet reste possible, mais par le corps JSON : la ligne de commande n'en
 	// demande jamais tant. Sans ?fx=, le paramètre ne s'applique à rien et est
 	// ignoré plutôt que refusé — c'est une valeur par défaut, pas un ordre.
-	if raw := strings.TrimSpace(r.URL.Query().Get("force")); raw != "" {
-		force, ferr := strconv.ParseFloat(raw, 64)
-		if ferr != nil {
-			return voice, speed, pitch, effects, textError(fmt.Sprintf("unreadable force: %q", raw))
+	if raw := strings.TrimSpace(q.Get("force")); raw != "" {
+		force, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return u, textError(fmt.Sprintf("unreadable force: %q", raw))
 		}
-		for i := range effects {
-			effects[i].Force = force
+		for i := range u.Effects {
+			u.Effects[i].Force = force
 		}
 	}
-	return voice, speed, pitch, effects, nil
+
+	// ?autotune=on|off allume ou éteint l'autotune avec les réglages du
+	// service ; le détail des réglages passe par le corps JSON.
+	if raw := strings.TrimSpace(q.Get("autotune")); raw != "" {
+		o, err := autotune.ParseSwitch(raw)
+		if err != nil {
+			return u, textError(err.Error())
+		}
+		u.Reglage = &o
+	}
+	return u, nil
 }
 
 // extractUtterance accepte le texte et la voix sous trois formes, de la plus
 // pratique en curl à la plus structurée : paramètres de requête, corps brut,
 // ou corps JSON {"text":"…","voice":"…"}.
-func extractUtterance(r *http.Request) (text, voice string, speed, pitch float64, effects []synthese.Effect, err error) {
-	voice, speed, pitch, effects, err = extractOptions(r)
+func extractUtterance(r *http.Request) (synthese.Enonce, error) {
+	u, err := extractOptions(r)
 	if err != nil {
-		return "", voice, speed, pitch, effects, err
+		return u, err
 	}
 
 	if raw := r.URL.Query().Get("text"); strings.TrimSpace(raw) != "" {
-		return strings.TrimSpace(raw), voice, speed, pitch, effects, nil
+		u.Text = strings.TrimSpace(raw)
+		return u, nil
 	}
 
 	body, readErr := io.ReadAll(io.LimitReader(r.Body, maxTextSize))
 	if readErr != nil {
-		return "", voice, speed, pitch, effects, errUnreadableText
+		return u, errUnreadableText
 	}
 
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		var payload struct {
-			Text    string            `json:"text"`
-			Voice   string            `json:"voice"`
-			Speed   float64           `json:"speed"`
-			Pitch   float64           `json:"pitch"`
-			Effects []synthese.Effect `json:"effects"`
+			Text     string             `json:"text"`
+			Voice    string             `json:"voice"`
+			Speed    float64            `json:"speed"`
+			Pitch    float64            `json:"pitch"`
+			Effects  []synthese.Effect  `json:"effects"`
+			Autotune *autotune.Override `json:"autotune"`
+			Engine   string             `json:"engine"`
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
-			return "", voice, speed, pitch, effects, errInvalidJSON
+			var ae *autotune.Error
+			if errors.As(err, &ae) {
+				return u, textError(err.Error())
+			}
+			return u, errInvalidJSON
 		}
 		if v := strings.TrimSpace(payload.Voice); v != "" {
-			voice = v // le corps l'emporte sur le paramètre de requête
+			u.Voice = v // le corps l'emporte sur le paramètre de requête
 		}
 		if payload.Speed != 0 {
-			speed = payload.Speed
+			u.Speed = payload.Speed
 		}
 		if payload.Pitch != 0 {
-			pitch = payload.Pitch
+			u.Pitch = payload.Pitch
 		}
 		if len(payload.Effects) > 0 {
-			effects = payload.Effects // le corps l'emporte sur ?fx=
+			u.Effects = payload.Effects // le corps l'emporte sur ?fx=
+		}
+		if payload.Autotune != nil {
+			u.Reglage = payload.Autotune
+		}
+		if e := strings.TrimSpace(payload.Engine); e != "" {
+			u.Engine = e
 		}
 		if text := strings.TrimSpace(payload.Text); text != "" {
-			return text, voice, speed, pitch, effects, nil
+			u.Text = text
+			return u, nil
 		}
-		return "", voice, speed, pitch, effects, errEmptyText
+		return u, errEmptyText
 	}
 
 	if text := strings.TrimSpace(string(body)); text != "" {
-		return text, voice, speed, pitch, effects, nil
+		u.Text = text
+		return u, nil
 	}
-	return "", voice, speed, pitch, effects, errEmptyText
+	return u, errEmptyText
 }
 
 type textError string

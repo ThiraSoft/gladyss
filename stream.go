@@ -29,13 +29,12 @@ const morceauLu = 4 << 10
 // flux. « ?filter=off » rend le texte entier, sans le tri du narrateur.
 func sayStream(c *synthese.Controleur, s settings) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		voice, speed, pitch, effects, err := extractOptions(r)
+		modele, err := extractOptions(r)
 		if err != nil {
 			respondError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 
-		modele := synthese.Enonce{Voice: voice, Speed: speed, Pitch: pitch, Effects: effects}
 		// Les réglages sont jugés avant le premier mot : une voix inconnue doit
 		// se voir tout de suite, pas une fois la moitié du tour déjà en file.
 		temoin := modele
@@ -48,6 +47,11 @@ func sayStream(c *synthese.Controleur, s settings) http.HandlerFunc {
 		// Les défauts du service sont posés une fois pour tout le flux : c'est
 		// aussi ce que la réponse annonce avoir prononcé.
 		modele.Voice, modele.Speed, modele.Pitch = temoin.Voice, temoin.Speed, temoin.Pitch
+		modele.Autotune, modele.Reglage = temoin.Autotune, nil
+		modele.Engine = temoin.Engine
+		if !s.preparer(w, temoin) {
+			return
+		}
 
 		options := oral.Options{Narrator: oral.NewRuleNarrator(), Min: oral.Seuil}
 		if r.URL.Query().Get("filter") == "off" {

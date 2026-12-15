@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ThiraSoft/gladyss/audio/autotune"
 	"github.com/ThiraSoft/golem/pockettts"
 )
 
@@ -33,11 +34,14 @@ type Moteur struct {
 	player       string
 	converter    string
 
+	qwen          *moteurQwen // nil sans Qwen3-TTS configuré
+	defaultEngine string
+
 	mu     sync.Mutex                  // un énoncé à la fois : l'état du modèle est unique
 	loaded map[string]*pockettts.Voice // voix déjà chargées, protégé par mu
 	// rate est le débit de génération observé au dernier énoncé accéléré, en ×
 	// temps réel. Protégé par mu.
-	rate float64
+	rate map[string]float64 // par moteur : Qwen sur la carte et Pocket ne vont pas au même train
 }
 
 // Ouvrir charge le modèle et la voix par défaut. voicesDir est le
@@ -145,6 +149,66 @@ func (p *Moteur) Frames(ctx context.Context, e Enonce, frame func([]float32)) er
 // frames fait le travail sans prendre le verrou : les appelants internes le
 // tiennent déjà.
 func (p *Moteur) frames(ctx context.Context, e Enonce, frame func([]float32)) error {
+	// L'autotune s'intercale entre le modèle et tout le reste : lecture,
+	// rendu HTTP et bouche de l'avatar entendent la même voix accordée.
+	var tuner *autotune.Tuner
+	if e.Autotune != nil && e.Autotune.Enabled {
+		var err error
+		if tuner, err = autotune.New(p.sampleRate, *e.Autotune); err != nil {
+			return err
+		}
+		out := frame
+		frame = func(samples []float32) {
+			if tuned := tuner.Process(samples); len(tuned) > 0 {
+				out(tuned)
+			}
+		}
+		defer func() {
+			if rest := tuner.Flush(); len(rest) > 0 && ctx.Err() == nil {
+				out(rest)
+			}
+		}()
+	}
+	if p.moteurDe(e) == MoteurQwen {
+		if p.qwen == nil {
+			return fmt.Errorf("engine %q is not configured on this service", MoteurQwen)
+		}
+		return p.qwen.frames(ctx, e, frame)
+	}
+	return p.framesPocket(ctx, e, frame)
+}
+
+// moteurDe dit quel moteur prononce l'énoncé.
+func (p *Moteur) moteurDe(e Enonce) string {
+	if e.Engine != "" {
+		return e.Engine
+	}
+	if p.defaultEngine != "" {
+		return p.defaultEngine
+	}
+	return MoteurPocket
+}
+
+// Preparer charge ce dont l'énoncé aura besoin, sans le prononcer : pour
+// Qwen3-TTS, le modèle sur la carte et la voix. L'échec (une carte pleine, une
+// voix absente) se dit alors à la requête, pas une fois l'énoncé en file.
+func (p *Moteur) Preparer(e Enonce) error {
+	if p.moteurDe(e) != MoteurQwen {
+		return nil
+	}
+	if p.qwen == nil {
+		return fmt.Errorf("engine %q is not configured on this service", MoteurQwen)
+	}
+	name := e.Voice
+	if name == "" {
+		name = p.qwen.opts.Voice
+	}
+	_, _, err := p.qwen.preparer(name)
+	return err
+}
+
+// framesPocket est frames pour Pocket TTS.
+func (p *Moteur) framesPocket(ctx context.Context, e Enonce, frame func([]float32)) error {
 	name := e.Voice
 	if name == "" {
 		name = p.defaultVoice
@@ -257,13 +321,16 @@ func (p *Moteur) Speak(ctx context.Context, e Enonce) error {
 	if speed <= 1.0 {
 		genErr = p.generate(ctx, e, primer)
 	} else {
-		pacer := newPacedWriter(primer, p.sampleRate, speed, e.Text, p.rate)
+		pacer := newPacedWriter(primer, p.sampleRate, speed, e.Text, p.rate[p.moteurDe(e)])
 		genErr = p.generate(ctx, e, pacer)
 		if genErr == nil {
 			_ = pacer.Flush()
 		}
 		if pacer.rate > 0 {
-			p.rate = pacer.rate // sert de prior au prochain énoncé
+			if p.rate == nil {
+				p.rate = map[string]float64{}
+			}
+			p.rate[p.moteurDe(e)] = pacer.rate // sert de prior au prochain énoncé du même moteur
 		}
 	}
 
@@ -380,8 +447,34 @@ func (p *Moteur) SampleRate() int { return p.sampleRate }
 // Voices renvoie le catalogue annoncé par le moteur au démarrage.
 func (p *Moteur) Voices() []string { return p.voices }
 
-// Close libère la projection mémoire des poids.
-func (p *Moteur) Close() error { return p.engine.Close() }
+// Close libère la projection mémoire des poids, et la carte si Qwen3-TTS
+// l'occupait.
+func (p *Moteur) Close() error {
+	if p.qwen != nil {
+		p.qwen.fermer()
+	}
+	return p.engine.Close()
+}
+
+// FermerSiLibre ferme le moteur s'il ne prononce rien, et dit s'il l'a fait.
+// La décharge pour inactivité passe par là : fermer pendant un énoncé
+// libérerait sous lui les poids, et avec Qwen la carte.
+func (p *Moteur) FermerSiLibre() bool {
+	if !p.mu.TryLock() {
+		return false
+	}
+	defer p.mu.Unlock()
+	_ = p.Close()
+	return true
+}
+
+// AvecQwen ajoute le moteur Qwen3-TTS, qui ne sera chargé qu'au premier
+// énoncé qui le demande. defaultEngine est le moteur des énoncés qui n'en
+// nomment pas.
+func (p *Moteur) AvecQwen(o QwenOptions, defaultEngine string) {
+	p.qwen = &moteurQwen{opts: o}
+	p.defaultEngine = defaultEngine
+}
 
 // Catalogue liste les voix prédéfinies de la langue du modèle présentes dans
 // le cache Hugging Face.

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ThiraSoft/gladyss/audio/autotune"
 	"github.com/ThiraSoft/gladyss/synthese"
 )
 
@@ -59,6 +60,10 @@ type SpeechRequest struct {
 	Stream         bool              `json:"stream"`
 	Pitch          float64           `json:"pitch"`
 	Effects        []synthese.Effect `json:"effects"`
+	// Autotune : true, false ou un objet de réglages (cf. autotune.Override).
+	Autotune *autotune.Override `json:"autotune"`
+	// Engine : pocket ou qwen, extension maison.
+	Engine string `json:"engine"`
 }
 
 // speechFormats liste les formats de sortie servis. Le moteur produit du PCM :
@@ -83,6 +88,11 @@ func speech(synth Synthesizer, s settings) http.HandlerFunc {
 		}
 		var payload SpeechRequest
 		if err := json.Unmarshal(body, &payload); err != nil {
+			var ae *autotune.Error
+			if errors.As(err, &ae) {
+				respondError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			respondError(w, http.StatusBadRequest, string(errInvalidJSON))
 			return
 		}
@@ -112,9 +122,14 @@ func speech(synth Synthesizer, s settings) http.HandlerFunc {
 			Speed:   payload.Speed,
 			Pitch:   payload.Pitch,
 			Effects: payload.Effects,
+			Reglage: payload.Autotune,
+			Engine:  strings.TrimSpace(payload.Engine),
 		}, true)
 		if err != nil {
 			respondError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !s.preparer(w, utterance) {
 			return
 		}
 

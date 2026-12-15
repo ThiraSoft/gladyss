@@ -2,7 +2,7 @@ module github.com/ThiraSoft/gladyss
 
 go 1.23.2
 
-require github.com/ThiraSoft/golem v0.51.3
+require github.com/ThiraSoft/golem v0.53.0
 
 require (
 	github.com/ebitengine/purego v0.10.0 // indirect

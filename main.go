@@ -19,7 +19,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ThiraSoft/gladyss/audio/autotune"
 	"github.com/ThiraSoft/gladyss/synthese"
+	"github.com/ThiraSoft/golem/qwen3tts"
 )
 
 // defaultEOSThreshold règle la détection de fin de parole du modèle. La bibliothèque
@@ -42,6 +44,17 @@ type userConfig struct {
 	Player       string   `json:"player"`
 	Converter    string   `json:"converter"`
 	STT          string   `json:"stt"`
+	// Autotune : true, false ou un objet de réglages posés sur ceux de Nova
+	// (cf. audio/autotune.Override). Absent : éteint.
+	Autotune *autotune.Override `json:"autotune"`
+	// Engine est le moteur par défaut : pocket (le défaut) ou qwen.
+	Engine string `json:"engine"`
+	// QwenVoice est la voix par défaut de Qwen3-TTS, QwenVoices le
+	// répertoire de ses voix (voix/qwen par défaut), QwenModel celui du
+	// checkpoint (le cache Hugging Face par défaut).
+	QwenVoice  string `json:"qwen_voice"`
+	QwenVoices string `json:"qwen_voices"`
+	QwenModel  string `json:"qwen_model"`
 }
 
 func loadUserConfig() userConfig {
@@ -54,6 +67,8 @@ func loadUserConfig() userConfig {
 		var cfg userConfig
 		if err := json.Unmarshal(data, &cfg); err == nil {
 			return cfg
+		} else {
+			log.Printf("%s ignored: %v", p, err)
 		}
 	}
 	return userConfig{}
@@ -131,6 +146,20 @@ func main() {
 		defSTT = v
 	}
 
+	defAutotune := autotuneOff()
+	if cfg.Autotune != nil {
+		defAutotune = cfg.Autotune.Apply(defAutotune)
+	}
+
+	defEngine := synthese.MoteurPocket
+	if cfg.Engine != "" {
+		defEngine = cfg.Engine
+	}
+	defQwenVoice := "nova"
+	if cfg.QwenVoice != "" {
+		defQwenVoice = cfg.QwenVoice
+	}
+
 	addr := flag.String("addr", defAddr, "listen address")
 	voice := flag.String("voice", defVoice, "voice: the 26 from the Pocket TTS catalog or a cloned voice from voix/ (see README)")
 	player := flag.String("player", defPlayer, "audio player receiving PCM on stdin")
@@ -143,6 +172,10 @@ func main() {
 		"idle delay before the model is unloaded (0 to never unload)")
 	sttDir := flag.String("stt", defSTT,
 		"speech to text model directory (Kyutai stt-1b-en_fr); empty disables /v1/audio/transcriptions")
+	engineName := flag.String("engine", defEngine, "default synthesis engine: pocket (Pocket TTS, processor) or qwen (Qwen3-TTS, Vulkan card)")
+	qwenVoice := flag.String("qwen-voice", defQwenVoice, "default Qwen3-TTS voice, from the qwen voices directory")
+	autotuneOn := flag.Bool("autotune", defAutotune.Enabled,
+		"autotune every utterance by default (settings from the config file, Nova's otherwise); a request can still turn it off")
 	installerVoix := flag.Bool("installer-voix", false,
 		"télécharge les poids Pocket TTS manquants dans le cache Hugging Face, puis sort")
 	flag.Parse()
@@ -177,14 +210,35 @@ func main() {
 	if !synthese.ValiderHauteur(*pitch) {
 		log.Fatalf("pitch %v out of bounds: expected between %v and %v", *pitch, synthese.PitchMin, synthese.PitchMax)
 	}
+	if !synthese.ValiderMoteur(*engineName) {
+		log.Fatalf("engine %q: pocket or qwen", *engineName)
+	}
+	defAutotune.Enabled = *autotuneOn
+	if err := defAutotune.Validate(); err != nil {
+		log.Fatalf("config: %v", err)
+	}
 
 	// Le modèle n'est chargé qu'au premier énoncé — le service reste léger tant
 	// que personne ne parle. Le chargement est une projection mémoire : il coûte
 	// désormais des millisecondes, là où le daemon Python coûtait des secondes.
 	voicesDir := resolve(root, "voix")
+	// Qwen3-TTS n'est proposé que si son checkpoint est là : il ne se
+	// télécharge pas tout seul, il pèse quatre gigaoctets.
+	qwenDir := resolve(root, filepath.Join("voix", "qwen"))
+	if cfg.QwenVoices != "" {
+		qwenDir = cfg.QwenVoices
+	}
+	qwenOn := cfg.QwenModel != "" || qwen3tts.Locate() != ""
+	if !qwenOn && *engineName == synthese.MoteurQwen {
+		log.Fatalf("engine qwen: no %s in the Hugging Face cache, and no qwen_model in the config", qwen3tts.Repository)
+	}
 	engine := synthese.NouveauDiffere(func() (*synthese.Moteur, error) {
-		return synthese.Ouvrir(voicesDir, *voice, *player, *converter,
+		m, err := synthese.Ouvrir(voicesDir, *voice, *player, *converter,
 			*speed, *pitch, *eosThreshold)
+		if err == nil && qwenOn {
+			m.AvecQwen(synthese.QwenOptions{Dir: qwenDir, Model: cfg.QwenModel, Voice: *qwenVoice}, *engineName)
+		}
+		return m, err
 	}, *idleTimeout)
 	defer engine.Close()
 
@@ -200,9 +254,17 @@ func main() {
 	controller := synthese.NouveauControleur(engine)
 	controller.Start()
 
+	opts := serverOptions{autotune: defAutotune, defaultEngine: *engineName}
+	if qwenOn {
+		opts.qwenVoices = func() []string { return synthese.VoixQwen(qwenDir) }
+		opts.qwenVoice = *qwenVoice
+		opts.prepare = engine.Preparer
+		log.Printf("qwen3tts available, voices in %s (%s by default), %s engine by default", qwenDir, *qwenVoice, *engineName)
+	}
+
 	server := &http.Server{
 		Addr:              *addr,
-		Handler:           logRequests(newServer(controller, engine, *voice, engine.Voices, *speed, *pitch, transcripteur)),
+		Handler:           logRequests(newServerWith(controller, engine, *voice, engine.Voices, *speed, *pitch, opts, transcripteur)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

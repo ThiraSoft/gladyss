@@ -401,7 +401,11 @@ Exemple de fichier `~/.config/gladyss/config.json` :
   "speed": 1.1,
   "pitch": 1.0,
   "idle_timeout": "15m",
-  "stt": "/home/moi/models/stt-1b-en_fr"
+  "stt": "/home/moi/models/stt-1b-en_fr",
+  "autotune": {"enabled": true, "metal": 0.2},
+  "engine": "pocket",
+  "qwen_voice": "nova",
+  "qwen_model": "/chemin/du/cache/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-Base/snapshots/…"
 }
 ```
 
@@ -753,10 +757,81 @@ Force entre `0` et `2`, `0` valant la force nominale (1.0). Les effets
 s'appliquent **dans l'ordre du tableau, après** la hauteur et le tempo : l'écho
 d'une voix filtrée n'est pas le filtrage d'une voix qui résonne.
 
-Un mot sur l'autotune : `tpain` en reproduit le **timbre**, pas le principe. Un
-vrai autotune détecte la hauteur et la corrige vers les notes d'une gamme ;
-aucun filtre ffmpeg ne fait ça, il faudrait un plugin LADSPA et un ffmpeg
-recompilé. Sur de la parole, c'est de toute façon le timbre qui s'entend.
+### Le second moteur : Qwen3-TTS
+
+`"engine": "qwen"` (ou `?engine=qwen`) fait prononcer l'énoncé par Qwen3-TTS
+12 Hz 1.7B Base, porté en Go et Vulkan dans le paquet `qwen3tts` de golem :
+clonage de voix depuis un enregistrement et sa transcription, sur la carte.
+Le défaut du service se règle par `"engine"` dans la configuration ou
+`-engine`. Hauteur, débit, effets et autotune s'appliquent pareil.
+
+```bash
+curl -X POST localhost:8420/say -H 'Content-Type: application/json' -d '{
+  "text": "Tout se passe exactement comme prévu.", "engine": "qwen", "autotune": true
+}'
+```
+
+Les voix sont dans `voix/qwen/` : `<nom>.wav` (24 kHz mono, 24 s au plus) et
+`<nom>.txt`, ce qu'il dit. Le prompt calculé au premier usage est écrit à côté,
+`<nom>.qwen.json`. `nova` est la voix par défaut (`qwen_voice`, `-qwen-voice`).
+
+Le moteur n'est proposé que si le checkpoint est dans le cache Hugging Face
+(`$HF_HOME`, sinon `~/.cache/huggingface`) ou nommé par `qwen_model`. Il se
+charge au premier énoncé qui le demande (4,7 s, puis 2,3 s pour cloner une voix
+neuve) et se décharge avec Pocket TTS après `idle_timeout`. Il occupe la carte
+(environ 2 Go) : si elle n'a pas la place, la requête répond 503 avec l'erreur
+de Vulkan, rien n'est mis en file. Ensuite : premiers échantillons 140 ms après
+l'appel, 2,8× le temps réel sur une RX 9070 XT.
+
+Qwen boucle parfois sans fin. Comme legumemusic, l'énoncé est plafonné à
+douze trames par seconde pour quatre secondes plus un cinquième de seconde par
+caractère ; le journal le signale. En direct, ce qui a été joué l'est : pas de
+nouveau tirage après coup.
+
+### L'autotune
+
+Un vrai autotune, en Go (`audio/autotune`), portage temps réel de
+`scripts/autotune.py` de legumemusic : la hauteur est suivie par YIN toutes les
+10 ms, resserrée vers le centre de la voix (`flatten`), accrochée à la note la
+plus proche d'une gamme (`scale`, `root`) avec une hystérésis (`hold`) et un
+glissé réglable (`glide`), puis la voix y est portée période par période
+(TD-PSOLA). Un écho en peigne court (`metal`), un passe-haut à 90 Hz et un
+limiteur finissent le son. Il passe **avant** la hauteur, le tempo et les
+effets ffmpeg, et sert la lecture, `/v1/audio/speech` et `Frames` pareil.
+
+```bash
+curl -X POST "localhost:8420/say?text=Bonjour&autotune=on"     # réglages du service
+curl -X POST localhost:8420/say -H 'Content-Type: application/json' -d '{
+  "text": "Bonjour", "autotune": {"flatten": 0.8, "scale": "penta"}
+}'
+```
+
+`"autotune": true` ou `false` allume ou éteint l'effet avec les réglages du
+service ; un objet change les champs qu'il nomme et allume l'effet, sauf
+`"enabled": false`. Par défaut, ce sont les réglages de Nova (`flatten` 0,5,
+`minor`, `root` median, `metal` 0,12, `glide` 0, `hold` 1), effet éteint ;
+`"autotune"` dans le fichier de configuration, ou `-autotune`, les change.
+
+| Réglage | Valeurs |
+|---|---|
+| `flatten` | 0 garde l'intonation, 1 en fait une seule note |
+| `scale` | `chromatic`, `minor`, `penta` |
+| `root` | `median`, `median-2`, `median+3`, ou une note : `A`, `C#`, `Eb` |
+| `metal` | gain de l'écho à 5 et 11 ms, 0 à 1 |
+| `glide` | secondes de passage d'une note à l'autre, 0 à 1 |
+| `hold` | demi-tons dont la voix doit quitter sa note pour en changer |
+
+Latence : au plus 112 ms à 24 kHz en régime établi. Au début de chaque énoncé,
+l'effet attend 0,6 s de voix (1,5 s d'audio au plus) pour en fixer le centre et
+la racine `median`, figés ensuite : la référence Python prend la médiane de la
+phrase entière, qu'on ne connaît pas en direct. Sur les phrases essayées, le
+centre tombe à un demi-ton ou un ton de celui du script, et la racine, qui en
+est l'arrondi, peut changer d'un demi-ton : la voix est alors transposée
+d'autant. Une racine fixe (`"root": "E"`) donne la même gamme à chaque phrase.
+Coût : 1,6 % d'un cœur.
+
+`go run ./cmd/autotune in.wav out.wav` passe un fichier par le même chemin,
+pour l'écoute ou la comparaison avec le script Python.
 
 ### Ce que le modèle sait lire
 

@@ -3,18 +3,29 @@ package synthese
 import (
 	"context"
 	"sync"
+
+	"github.com/ThiraSoft/gladyss/audio/autotune"
 )
 
 // Enonce est une demande de lecture : un texte et la voix qui doit le prononcer.
 type Enonce struct {
 	Text  string `json:"text"`
 	Voice string `json:"voice,omitempty"`
+	// Engine est le moteur de synthèse, pocket ou qwen ; vide vaut celui du
+	// service.
+	Engine string `json:"engine,omitempty"`
 	// Speed est un facteur de tempo ; 0 signifie « celle du service ».
 	Speed float64 `json:"speed,omitempty"`
 	// Pitch est un facteur de hauteur ; 0 signifie « celle du service ».
 	Pitch float64 `json:"pitch,omitempty"`
 	// Effects sont appliqués dans l'ordre, après la hauteur et le tempo.
 	Effects []Effect `json:"effects,omitempty"`
+	// Autotune accorde la voix avant la hauteur, le tempo et les effets. Nil
+	// ou éteint : la voix telle que le modèle la rend.
+	Autotune *autotune.Params `json:"autotune,omitempty"`
+	// Reglage est l'autotune demandé par la requête, à poser sur celui du
+	// service : la normalisation en fait Autotune et le remet à nil.
+	Reglage *autotune.Override `json:"-"`
 }
 
 // Parleur prononce un énoncé de bout en bout. L'implémentation doit interrompre
