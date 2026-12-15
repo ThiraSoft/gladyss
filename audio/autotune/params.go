@@ -34,9 +34,11 @@ type Params struct {
 }
 
 // Nova rend les réglages de la voix de Nova dans legumemusic
-// (scripts/nova_react.py, AUTOTUNE), effet actif.
+// (scripts/nova_react.py, AUTOTUNE), effet actif, à un détail près : un
+// glissé de 50 ms d'une note à l'autre, le défaut du script, là où Nova n'en
+// a pas. Sans, les changements de note sonnaient trop francs à l'écoute.
 func Nova() Params {
-	return Params{Enabled: true, Flatten: 0.5, Scale: "minor", Root: "median", Metal: 0.12, Glide: 0, Hold: 1.0}
+	return Params{Enabled: true, Flatten: 0.5, Scale: "minor", Root: "median", Metal: 0.12, Glide: 0.05, Hold: 1.0}
 }
 
 var scales = map[string][]int{

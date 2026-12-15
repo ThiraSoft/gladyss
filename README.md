@@ -809,7 +809,7 @@ curl -X POST localhost:8420/say -H 'Content-Type: application/json' -d '{
 `"autotune": true` ou `false` allume ou éteint l'effet avec les réglages du
 service ; un objet change les champs qu'il nomme et allume l'effet, sauf
 `"enabled": false`. Par défaut, ce sont les réglages de Nova (`flatten` 0,5,
-`minor`, `root` median, `metal` 0,12, `glide` 0, `hold` 1), effet éteint ;
+`minor`, `root` median, `metal` 0,12, `glide` 0,05, `hold` 1), effet éteint ;
 `"autotune"` dans le fichier de configuration, ou `-autotune`, les change.
 
 | Réglage | Valeurs |
