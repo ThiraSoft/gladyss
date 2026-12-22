@@ -21,14 +21,14 @@ type fauxFlux struct {
 	annules atomic.Int32 // flux dont le contexte a été annulé
 }
 
-func (f *fauxFlux) TranscribeStream(ctx context.Context, pcm io.Reader, segment func(string)) (string, error) {
+func (f *fauxFlux) TranscribeStream(ctx context.Context, pcm io.Reader, segment func(string, float64)) (string, error) {
 	buf := make([]byte, 4096)
 	var tout []string
 	for {
 		n, err := pcm.Read(buf)
 		if n > 0 {
 			tout = append(tout, string(buf[:n]))
-			segment(" " + string(buf[:n]))
+			segment(" "+string(buf[:n]), 0)
 		}
 		if err == io.EOF {
 			break

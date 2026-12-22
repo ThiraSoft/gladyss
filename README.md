@@ -401,8 +401,14 @@ ffmpeg -i phrase.wav -f s16le -ac 1 -ar 24000 - |
 # {"text":" Les"}
 # {"text":" tests"}
 # …
+# {"silence":0.48}
 # {"final":"Les tests passent tous."}
 ```
+
+Entre les mots, `silence` dit combien de secondes de son ont été écoutées
+depuis le dernier, quatre fois par seconde au plus. Il compte le son, pas le
+temps : si la transcription prend du retard, il attend avec elle. neonmux s'en
+sert pour envoyer un message quand on a fini de parler.
 
 `model` choisit le modèle (cf. « Voxtral »). `rate` est facultatif, mais toute autre valeur que 24000 donne un 400. Une
 erreur avant le début répond par un statut (503 sans modèle configuré, 409

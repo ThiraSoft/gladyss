@@ -26,7 +26,7 @@ type Transcriber interface {
 // modele est le modèle chargé : il sait transcrire et se fermer.
 type modele interface {
 	Transcribe(ctx context.Context, audio []byte) (string, error)
-	Stream(ctx context.Context, pcm io.Reader, segment func(string)) (string, error)
+	Stream(ctx context.Context, pcm io.Reader, segment func(string, float64)) (string, error)
 	Close() error
 }
 

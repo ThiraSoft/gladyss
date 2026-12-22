@@ -97,13 +97,13 @@ func (b *modeleVox) Transcribe(ctx context.Context, audio []byte) (string, error
 	return b.transcrire(ctx, func(l *voxtral.Live) error {
 		l.Write(mono)
 		return nil
-	}, func(string) {})
+	}, func(string, float64) {})
 }
 
 // Stream transcrit pcm (s16le mono à 24 kHz) au fil de la lecture. Le corps
 // est lu aussi vite qu'il arrive, même quand le modèle est en retard : c'est
 // en lisant que le service voit un client partir.
-func (b *modeleVox) Stream(ctx context.Context, pcm io.Reader, segment func(string)) (string, error) {
+func (b *modeleVox) Stream(ctx context.Context, pcm io.Reader, segment func(string, float64)) (string, error) {
 	return b.transcrire(ctx, func(l *voxtral.Live) error {
 		conversion := resample.NewStream(stt.SampleRate, voxtral.SampleRate)
 		if err := lirePCM(ctx, pcm, func(samples []float32) { l.Write(conversion.Push(samples)) }); err != nil {
@@ -115,7 +115,7 @@ func (b *modeleVox) Stream(ctx context.Context, pcm io.Reader, segment func(stri
 }
 
 // transcrire ouvre un flux, le nourrit et attend la fin du texte.
-func (b *modeleVox) transcrire(ctx context.Context, nourrir func(*voxtral.Live) error, segment func(string)) (string, error) {
+func (b *modeleVox) transcrire(ctx context.Context, nourrir func(*voxtral.Live) error, segment func(string, float64)) (string, error) {
 	if !b.m.Vulkan() {
 		defer tousLesCoeurs()()
 	}
@@ -126,14 +126,11 @@ func (b *modeleVox) transcrire(ctx context.Context, nourrir func(*voxtral.Live) 
 	if err != nil {
 		return "", err
 	}
-	var sb strings.Builder
+	var texte string
 	fini := make(chan struct{})
 	go func() {
 		defer close(fini)
-		for seg := range live.Text() {
-			segment(seg.Text)
-			sb.WriteString(seg.Text)
-		}
+		texte = suivre(live.Text(), func(s voxtral.Segment) (string, int) { return s.Text, s.Step }, live.Steps, segment)
 	}()
 	// Toute sortie, panique comprise, laisse le modèle libre et la goroutine
 	// des segments finie.
@@ -149,7 +146,7 @@ func (b *modeleVox) transcrire(ctx context.Context, nourrir func(*voxtral.Live) 
 		return "", err
 	}
 	<-fini
-	return strings.TrimSpace(sb.String()), nil
+	return strings.TrimSpace(texte), nil
 }
 
 // coeurs compte les transcriptions qui ont pris toute la machine.

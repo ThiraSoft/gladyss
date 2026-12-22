@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -17,19 +18,19 @@ import (
 	"github.com/ThiraSoft/golem/stt"
 )
 
-func (m fauxModele) Stream(_ context.Context, pcm io.Reader, segment func(string)) (string, error) {
+func (m fauxModele) Stream(_ context.Context, pcm io.Reader, segment func(string, float64)) (string, error) {
 	m.enCours.Add(1)
 	defer m.enCours.Add(-1)
 	if _, err := io.Copy(io.Discard, pcm); err != nil {
 		return "", err
 	}
 	time.Sleep(m.duree)
-	segment(" un")
-	segment(" deux")
+	segment(" un", 0)
+	segment(" deux", 0)
 	return "un deux", nil
 }
 
-func (modelePaniquant) Stream(context.Context, io.Reader, func(string)) (string, error) {
+func (modelePaniquant) Stream(context.Context, io.Reader, func(string, float64)) (string, error) {
 	panic("index out of range [38] with length 38")
 }
 
@@ -47,7 +48,7 @@ func TestTranscripteurFluxChargeEtDecharge(t *testing.T) {
 	defer tr.Close()
 
 	var segs []string
-	texte, err := tr.TranscribeStream(context.Background(), strings.NewReader("xxxx"), func(s string) { segs = append(segs, s) })
+	texte, err := tr.TranscribeStream(context.Background(), strings.NewReader("xxxx"), func(s string, _ float64) { segs = append(segs, s) })
 	if err != nil || texte != "un deux" {
 		t.Fatalf("texte %q, err %v", texte, err)
 	}
@@ -67,7 +68,7 @@ func TestTranscripteurFluxPanique(t *testing.T) {
 	var fermes atomic.Int32
 	tr := nouveauTranscripteur(func() (modele, error) { return modelePaniquant{&fermes}, nil }, 20*time.Millisecond)
 	defer tr.Close()
-	_, err := tr.TranscribeStream(context.Background(), strings.NewReader("xx"), func(string) {})
+	_, err := tr.TranscribeStream(context.Background(), strings.NewReader("xx"), func(string, float64) {})
 	if err == nil || !strings.Contains(err.Error(), "unreadable audio") {
 		t.Fatalf("err %v, want unreadable audio", err)
 	}
@@ -81,7 +82,7 @@ func TestTranscripteurFluxApresClose(t *testing.T) {
 	var c compteurs
 	tr := nouveauTranscripteur(fabrique(&c, 0), time.Hour)
 	tr.Close()
-	if _, err := tr.TranscribeStream(context.Background(), strings.NewReader("xx"), func(string) {}); err == nil {
+	if _, err := tr.TranscribeStream(context.Background(), strings.NewReader("xx"), func(string, float64) {}); err == nil {
 		t.Fatal("TranscribeStream après Close a réussi")
 	}
 	if c.ouverts.Load() != 0 {
@@ -122,7 +123,7 @@ func TestTranscripteurFluxVraiModele(t *testing.T) {
 	defer tr.Close()
 	var mu sync.Mutex
 	n := 0
-	texte, err := tr.TranscribeStream(context.Background(), pr, func(string) { mu.Lock(); n++; mu.Unlock() })
+	texte, err := tr.TranscribeStream(context.Background(), pr, func(string, float64) { mu.Lock(); n++; mu.Unlock() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,5 +132,59 @@ func TestTranscripteurFluxVraiModele(t *testing.T) {
 	}
 	if n < 2 {
 		t.Fatalf("%d segments, want au moins 2", n)
+	}
+}
+
+// Le silence se compte dans le son écouté : un modèle arrêté n'en annonce pas,
+// quel que soit le temps qui passe.
+func TestSuivreAnnonceLeSilenceEcoute(t *testing.T) {
+	type seg struct {
+		texte string
+		ou    int
+	}
+	textes := make(chan seg, 8)
+	var position atomic.Int64
+	annonces := make(chan float64, 64)
+	fini := make(chan string)
+	go func() {
+		fini <- suivre(textes, func(s seg) (string, int) { return s.texte, s.ou }, func() int { return int(position.Load()) },
+			func(s string, silence float64) {
+				if s == "" {
+					annonces <- silence
+				}
+			})
+	}()
+	rien := func(quand string) {
+		t.Helper()
+		select {
+		case s := <-annonces:
+			t.Fatalf("%s : silence %v", quand, s)
+		case <-time.After(3 * periodeSilence):
+		}
+	}
+	attendu := func(s float64) {
+		t.Helper()
+		select {
+		case got := <-annonces:
+			if math.Abs(got-s) > 1e-9 {
+				t.Fatalf("silence %v, attendu %v", got, s)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("pas de silence, attendu %v", s)
+		}
+	}
+	position.Store(100)
+	rien("avant le premier mot")
+	textes <- seg{" un", 100}
+	rien("modèle arrêté sur le mot")
+	position.Store(125)
+	attendu(2)
+	rien("modèle arrêté dans le silence")
+	textes <- seg{" deux", 130}
+	position.Store(140)
+	attendu(0.8)
+	close(textes)
+	if texte := <-fini; texte != " un deux" {
+		t.Fatalf("texte %q", texte)
 	}
 }

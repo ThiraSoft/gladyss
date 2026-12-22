@@ -18,9 +18,9 @@ import (
 type fauxNomme string
 
 func (f fauxNomme) Transcribe(context.Context, []byte) (string, error) { return string(f), nil }
-func (f fauxNomme) TranscribeStream(_ context.Context, pcm io.Reader, segment func(string)) (string, error) {
+func (f fauxNomme) TranscribeStream(_ context.Context, pcm io.Reader, segment func(string, float64)) (string, error) {
 	_, err := io.Copy(io.Discard, pcm)
-	segment(string(f))
+	segment(string(f), 0)
 	return string(f), err
 }
 
@@ -101,7 +101,7 @@ func TestVoxtralVrai(t *testing.T) {
 		v := int16(20 * math.Sin(float64(i)))
 		bruit[i], bruit[i+1] = byte(v), byte(v>>8)
 	}
-	if texte, err := tr.TranscribeStream(context.Background(), bytes.NewReader(bruit), func(string) {}); err != nil || texte != "" {
+	if texte, err := tr.TranscribeStream(context.Background(), bytes.NewReader(bruit), func(string, float64) {}); err != nil || texte != "" {
 		t.Errorf("un presque silence donne %q, %v", texte, err)
 	}
 	ctx, partir := context.WithCancel(context.Background())
@@ -112,7 +112,7 @@ func TestVoxtralVrai(t *testing.T) {
 		pw.CloseWithError(context.Canceled)
 	}()
 	debut := time.Now()
-	if _, err := tr.TranscribeStream(ctx, pr, func(string) {}); err == nil {
+	if _, err := tr.TranscribeStream(ctx, pr, func(string, float64) {}); err == nil {
 		t.Error("un client parti ne se dit pas")
 	}
 	if d := time.Since(debut); d > 2*time.Second {
