@@ -1,0 +1,30 @@
+# Ce qu'une machine sans modèle peut vérifier : les tests qui demandent des
+# poids ou une voix sont sautés.
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Format
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race ./...
+      - name: macOS
+        run: GOOS=darwin GOARCH=arm64 go build ./...
+      - name: Vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
