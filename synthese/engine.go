@@ -468,6 +468,21 @@ func (p *Moteur) FermerSiLibre() bool {
 	return true
 }
 
+// LibererCarte ferme Qwen3-TTS et rend sa mémoire à la carte ; Pocket reste
+// chargé. Faux si un énoncé est en cours : on ne libère rien sous lui. Le
+// prochain énoncé qui demande Qwen le recharge.
+func (p *Moteur) LibererCarte() bool {
+	if p.qwen == nil {
+		return true
+	}
+	if !p.mu.TryLock() {
+		return false
+	}
+	defer p.mu.Unlock()
+	p.qwen.fermer()
+	return true
+}
+
 // AvecQwen ajoute le moteur Qwen3-TTS, qui ne sera chargé qu'au premier
 // énoncé qui le demande. defaultEngine est le moteur des énoncés qui n'en
 // nomment pas.

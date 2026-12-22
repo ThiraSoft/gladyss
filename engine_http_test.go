@@ -88,3 +88,15 @@ func TestSayQwenVoixInutilisableEst400(t *testing.T) {
 		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestLibererQwen(t *testing.T) {
+	libre := true
+	c := synthese.NouveauControleur(newFakeSpeaker(time.Millisecond))
+	h := newServerWith(c, nil, "estelle", nil, 1, 1, serverOptions{liberer: func() bool { return libre }}, nil)
+	for _, attendu := range []int{http.StatusOK, http.StatusConflict} {
+		if rec := dire(t, h, "/engines/qwen/unload", ""); rec.Code != attendu {
+			t.Errorf("code %d, attendu %d", rec.Code, attendu)
+		}
+		libre = false
+	}
+}

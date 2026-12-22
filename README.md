@@ -124,6 +124,8 @@ se pose pas : le flux part dès le premier morceau.
 | `GET /queue` | État courant : énoncé lu et énoncés en attente. |
 | `GET /voices` | Catalogue des voix et voix par défaut. |
 | `GET /effects` | Catalogue des effets sonores. |
+| `POST /engines/qwen/unload` | Rend tout de suite la mémoire de Qwen3-TTS à la carte (409 s'il parle). Le prochain énoncé Qwen le recharge. |
+| `POST /engines/voxtral/unload` | La même chose pour Voxtral (409 s'il transcrit). |
 | `GET /health` | Sonde de vie. |
 
 `/say` accepte le texte sous trois formes, au choix :
@@ -309,14 +311,14 @@ Le sens inverse : un fichier audio en entrée, le texte en sortie. La route suit
 le contrat de l'API OpenAI du même nom, comme `golem-server -stt`.
 
 ```bash
-curl localhost:8420/v1/audio/transcriptions -F file=@phrase.wav -F model=stt
+curl localhost:8420/v1/audio/transcriptions -F file=@phrase.wav -F model=kyutai
 # {"text":"Les tests passent tous, il reste à vérifier sur le téléphone."}
 ```
 
 | Champ multipart | |
 |---|---|
 | `file` | l'audio, obligatoire : WAV seulement, 8 à 192 kHz, mono ou stéréo, 10 min et 32 Mio au plus |
-| `model` | accepté puis ignoré : un seul modèle |
+| `model` | `kyutai`, `voxtral` ou `voxtral-cpu` (cf. « Voxtral ») ; tout autre nom, dont l'ancien `stt`, ou aucun, donne Kyutai |
 
 Le modèle est Kyutai `stt-1b-en_fr` (français et anglais), exécuté par le
 paquet `stt` de golem. Il n'est pas installé par `install.sh` : le télécharger
@@ -359,6 +361,31 @@ transcription avance trame par trame et plafonne vite. Synthèse et
 transcription ont chacune leur modèle (environ 4 Gio résidents les deux
 chargés) et peuvent tourner en même temps.
 
+### Voxtral
+
+Second modèle de transcription, au choix du client : Voxtral Mini 4B Realtime
+(Mistral, treize langues), exécuté par le paquet `voxtral` de golem. En
+français il fait 8 % de mots faux là où Kyutai en fait 22 (859 mots lus,
+FLEURS).
+
+| `model` | où | dernier mot après la fin de la voix |
+|---|---|---|
+| `voxtral` | carte graphique (Vulkan), 3,8 Go | 0,12 s |
+| `voxtral-cpu` | processeur | 0,9 s |
+
+Le nom se donne dans le champ `model` du multipart, ou dans la requête pour le
+direct (`?rate=24000&model=voxtral`). Il faut le fichier
+`Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf` du dépôt
+`handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf` (2,8 Go), donné par
+`-voxtral`, `GLADYSS_VOXTRAL` ou `"voxtral"` dans `config.json`. Sans lui, ces
+deux noms répondent 503.
+
+Si la carte refuse le modèle, faute de place, `voxtral` tourne sur le
+processeur jusqu'au prochain chargement. `POST /engines/voxtral/unload` rend
+la carte tout de suite. Sur le processeur, gladyss lève sa limite de cœurs le
+temps de la transcription : le modèle a besoin des huit pour suivre la voix. Si
+la machine travaille, le texte prend du retard puis le rattrape.
+
 ### Transcription en direct — `/v1/audio/transcriptions/stream`
 
 Pour voir les mots pendant qu'on parle (le mode voiture de neonmux). Le corps
@@ -377,7 +404,7 @@ ffmpeg -i phrase.wav -f s16le -ac 1 -ar 24000 - |
 # {"final":"Les tests passent tous."}
 ```
 
-`rate` est facultatif, mais toute autre valeur que 24000 donne un 400. Une
+`model` choisit le modèle (cf. « Voxtral »). `rate` est facultatif, mais toute autre valeur que 24000 donne un 400. Une
 erreur avant le début répond par un statut (503 sans modèle configuré, 409
 si une transcription en direct tourne encore après 2 s d'attente : une seule
 à la fois, le modèle tient à peine le temps réel ; l'attente laisse finir de
@@ -402,6 +429,7 @@ Exemple de fichier `~/.config/gladyss/config.json` :
   "pitch": 1.0,
   "idle_timeout": "15m",
   "stt": "/home/moi/models/stt-1b-en_fr",
+  "voxtral": "/home/moi/models/Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
   "autotune": {"enabled": true, "metal": 0.2},
   "engine": "pocket",
   "qwen_voice": "nova",
@@ -421,6 +449,7 @@ Exemple de fichier `~/.config/gladyss/config.json` :
 -player  ffplay            lecteur audio recevant du PCM sur stdin
 -converter ffmpeg          applique les filtres hors lecture (/v1/audio/speech)
 -stt     (vide)            répertoire du modèle de transcription ; vide, /v1/audio/transcriptions répond 503
+-voxtral (vide)            fichier GGUF de Voxtral ; vide, les modèles voxtral et voxtral-cpu répondent 503
 ```
 
 Kyutai publie 26 voix officielles : `alba`, `anna`, `azelma`, `bill_boerst`,

@@ -44,6 +44,9 @@ type userConfig struct {
 	Player       string   `json:"player"`
 	Converter    string   `json:"converter"`
 	STT          string   `json:"stt"`
+	// Voxtral est le fichier GGUF de Voxtral Realtime, le second modèle de
+	// transcription (cf. voxtral.go).
+	Voxtral string `json:"voxtral"`
 	// Autotune : true, false ou un objet de réglages posés sur ceux de Nova
 	// (cf. audio/autotune.Override). Absent : éteint.
 	Autotune *autotune.Override `json:"autotune"`
@@ -146,6 +149,11 @@ func main() {
 		defSTT = v
 	}
 
+	defVoxtral := cfg.Voxtral
+	if v := os.Getenv("GLADYSS_VOXTRAL"); v != "" {
+		defVoxtral = v
+	}
+
 	defAutotune := autotuneOff()
 	if cfg.Autotune != nil {
 		defAutotune = cfg.Autotune.Apply(defAutotune)
@@ -172,6 +180,8 @@ func main() {
 		"idle delay before the model is unloaded (0 to never unload)")
 	sttDir := flag.String("stt", defSTT,
 		"speech to text model directory (Kyutai stt-1b-en_fr); empty disables /v1/audio/transcriptions")
+	voxtralFile := flag.String("voxtral", defVoxtral,
+		"Voxtral Mini 4B Realtime GGUF file, for the transcription models voxtral (Vulkan card) and voxtral-cpu; empty disables both")
 	engineName := flag.String("engine", defEngine, "default synthesis engine: pocket (Pocket TTS, processor) or qwen (Qwen3-TTS, Vulkan card)")
 	qwenVoice := flag.String("qwen-voice", defQwenVoice, "default Qwen3-TTS voice, from the qwen voices directory")
 	autotuneOn := flag.Bool("autotune", defAutotune.Enabled,
@@ -251,14 +261,27 @@ func main() {
 		transcripteur = td
 	}
 
+	var libererVoxtral func() bool
+	if *voxtralFile != "" {
+		carte := NouveauVoxtral(*voxtralFile, true, *idleTimeout)
+		defer carte.Close()
+		processeur := NouveauVoxtral(*voxtralFile, false, *idleTimeout)
+		defer processeur.Close()
+		transcripteur = transcripteurs{transcripteur, map[string]Transcriber{
+			modeleVoxtral: carte, modeleVoxtralCPU: processeur,
+		}}
+		libererVoxtral = carte.Decharger
+	}
+
 	controller := synthese.NouveauControleur(engine)
 	controller.Start()
 
-	opts := serverOptions{autotune: defAutotune, defaultEngine: *engineName}
+	opts := serverOptions{autotune: defAutotune, defaultEngine: *engineName, libererVoxtral: libererVoxtral}
 	if qwenOn {
 		opts.qwenVoices = func() []string { return synthese.VoixQwen(qwenDir) }
 		opts.qwenVoice = *qwenVoice
 		opts.prepare = engine.Preparer
+		opts.liberer = engine.LibererCarte
 		log.Printf("qwen3tts available, voices in %s (%s by default), %s engine by default", qwenDir, *qwenVoice, *engineName)
 	}
 

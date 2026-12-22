@@ -204,18 +204,26 @@ const (
 	dureeMax     = 10 * time.Minute
 )
 
+// verifierAudio refuse ce qu'aucune parole ne justifie. Une fréquence absurde
+// (1 Hz) ferait rééchantillonner 100 Ko en des Go ; une durée démesurée
+// occuperait la machine des heures.
+func verifierAudio(valeurs, rate, channels int) error {
+	if rate < frequenceMin || rate > frequenceMax {
+		return fmt.Errorf("sample rate %d Hz out of bounds: expected %d to %d", rate, frequenceMin, frequenceMax)
+	}
+	if channels < 1 || valeurs/channels > int(dureeMax.Seconds())*rate {
+		return fmt.Errorf("audio longer than %s", dureeMax)
+	}
+	return nil
+}
+
 func (b modeleSTT) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	samples, rate, channels, err := decode.Decode(bytes.NewReader(audio))
 	if err != nil {
 		return "", err
 	}
-	// Une fréquence absurde (1 Hz) ferait rééchantillonner 100 Ko en des Go ;
-	// une durée démesurée occuperait le processeur des heures.
-	if rate < frequenceMin || rate > frequenceMax {
-		return "", fmt.Errorf("sample rate %d Hz out of bounds: expected %d to %d", rate, frequenceMin, frequenceMax)
-	}
-	if channels < 1 || len(samples)/channels > int(dureeMax.Seconds())*rate {
-		return "", fmt.Errorf("audio longer than %s", dureeMax)
+	if err := verifierAudio(len(samples), rate, channels); err != nil {
+		return "", err
 	}
 	mono := resample.To(resample.Mono(samples, channels), rate, stt.SampleRate)
 	mono = append(mono, make([]float32, int(silenceFinal.Seconds()*stt.SampleRate))...)
@@ -252,6 +260,9 @@ func (b modeleSTT) Transcribe(ctx context.Context, audio []byte) (string, error)
 
 func (b modeleSTT) Close() error { return b.m.Close() }
 
+// pasDeTranscription répond à qui demande un modèle que le service n'a pas.
+const pasDeTranscription = `speech to text not configured: set -stt, GLADYSS_STT or "stt" in config.json, or -voxtral, GLADYSS_VOXTRAL or "voxtral" for the voxtral models`
+
 // transcriptions implémente POST /v1/audio/transcriptions (multipart, champ
 // "file"), à la manière de l'API OpenAI.
 func transcriptions(t Transcriber) http.HandlerFunc {
@@ -261,7 +272,7 @@ func transcriptions(t Transcriber) http.HandlerFunc {
 			return
 		}
 		if t == nil {
-			respondError(w, http.StatusServiceUnavailable, `speech to text not configured: set -stt, GLADYSS_STT or "stt" in config.json`)
+			respondError(w, http.StatusServiceUnavailable, pasDeTranscription)
 			return
 		}
 
@@ -273,6 +284,12 @@ func transcriptions(t Transcriber) http.HandlerFunc {
 				return
 			}
 			respondError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		t := choisir(t, req.FormValue("model"))
+		if t == nil {
+			respondError(w, http.StatusServiceUnavailable, pasDeTranscription)
 			return
 		}
 

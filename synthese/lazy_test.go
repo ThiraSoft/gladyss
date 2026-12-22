@@ -41,3 +41,24 @@ func TestDemarrerNeRechargePas(t *testing.T) {
 		t.Errorf("fabrique appelée %d fois, attendu 1", appels)
 	}
 }
+
+// TestLibererCarte : rien à faire quand le moteur dort, et rien n'est libéré
+// sous un énoncé en cours.
+func TestLibererCarte(t *testing.T) {
+	m := &Moteur{sampleRate: SampleRate, qwen: &moteurQwen{}}
+	d := NouveauDiffere(func() (*Moteur, error) { return m, nil }, 0)
+	if !d.LibererCarte() {
+		t.Error("moteur endormi : la carte est déjà libre")
+	}
+	if err := d.Demarrer(); err != nil {
+		t.Fatal(err)
+	}
+	if !d.LibererCarte() {
+		t.Error("moteur au repos : la carte devrait être libérée")
+	}
+	m.mu.Lock()
+	if d.LibererCarte() {
+		t.Error("libérée pendant un énoncé")
+	}
+	m.mu.Unlock()
+}

@@ -132,6 +132,13 @@ func (m *Differe) Voices() []string {
 	return m.knownVoices
 }
 
+// LibererCarte est Moteur.LibererCarte, sans réveiller un moteur qui dort.
+func (m *Differe) LibererCarte() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.active == nil || m.active.LibererCarte()
+}
+
 func (m *Differe) watchIdle() {
 	defer m.wg.Done()
 	check := time.NewTicker(time.Minute)

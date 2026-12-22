@@ -75,35 +75,8 @@ func (b modeleSTT) Stream(ctx context.Context, pcm io.Reader, segment func(strin
 		<-fini
 	}()
 
-	// Une lecture de pcm peut couper un échantillon en deux : l'octet isolé
-	// attend la lecture suivante.
-	const tailleLecture = 2 * stt.SampleRate
-	limite := int(dureeMax.Seconds()) * stt.SampleRate
-	buf := make([]byte, tailleLecture)
-	var reste []byte
-	total := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		n, errLecture := pcm.Read(buf)
-		if n > 0 {
-			data := append(reste, buf[:n]...)
-			entier := len(data) - len(data)%2
-			reste = append([]byte(nil), data[entier:]...)
-			samples := pcmVersFloat(data[:entier])
-			total += len(samples)
-			if total > limite {
-				return "", fmt.Errorf("audio longer than %s", dureeMax)
-			}
-			live.Write(samples)
-		}
-		if errLecture == io.EOF {
-			break
-		}
-		if errLecture != nil {
-			return "", errLecture
-		}
+	if err := lirePCM(ctx, pcm, live.Write); err != nil {
+		return "", err
 	}
 
 	// Le silence final laisse golem vider le dernier mot.
@@ -118,6 +91,41 @@ func (b modeleSTT) Stream(ctx context.Context, pcm io.Reader, segment func(strin
 	return strings.TrimSpace(sb.String()), nil
 }
 
+// lirePCM lit du s16le mono à 24 kHz jusqu'à sa fin et le donne à ecrire au
+// fil de l'eau, dix minutes au plus.
+func lirePCM(ctx context.Context, pcm io.Reader, ecrire func([]float32)) error {
+	// Une lecture de pcm peut couper un échantillon en deux : l'octet isolé
+	// attend la lecture suivante.
+	const tailleLecture = 2 * stt.SampleRate
+	limite := int(dureeMax.Seconds()) * stt.SampleRate
+	buf := make([]byte, tailleLecture)
+	var reste []byte
+	total := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, errLecture := pcm.Read(buf)
+		if n > 0 {
+			data := append(reste, buf[:n]...)
+			entier := len(data) - len(data)%2
+			reste = append([]byte(nil), data[entier:]...)
+			samples := pcmVersFloat(data[:entier])
+			total += len(samples)
+			if total > limite {
+				return fmt.Errorf("audio longer than %s", dureeMax)
+			}
+			ecrire(samples)
+		}
+		if errLecture == io.EOF {
+			return nil
+		}
+		if errLecture != nil {
+			return errLecture
+		}
+	}
+}
+
 // transcriptionsFlux implémente POST /v1/audio/transcriptions/stream : le
 // corps est du PCM s16le mono à 24 kHz envoyé au fil de la parole, la
 // réponse du NDJSON envoyé au fil de la transcription, une ligne
@@ -129,15 +137,16 @@ func (b modeleSTT) Stream(ctx context.Context, pcm io.Reader, segment func(strin
 // met un instant à se fermer (le modèle vide sa fin).
 var attenteFlux = 2 * time.Second
 
-func transcriptionsFlux(t TranscripteurFlux) http.HandlerFunc {
+func transcriptionsFlux(tous Transcriber) http.HandlerFunc {
 	place := make(chan struct{}, 1)
 	return func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			respondError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		t, _ := choisir(tous, req.URL.Query().Get("model")).(TranscripteurFlux)
 		if t == nil {
-			respondError(w, http.StatusServiceUnavailable, `speech to text not configured: set -stt, GLADYSS_STT or "stt" in config.json`)
+			respondError(w, http.StatusServiceUnavailable, pasDeTranscription)
 			return
 		}
 		// Le corps arrive déjà à la fréquence du modèle : rééchantillonner

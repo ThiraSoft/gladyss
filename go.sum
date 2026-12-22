@@ -1,5 +1,5 @@
-github.com/ThiraSoft/golem v0.53.0 h1:I4NpgpjlYAIu0vwUhsNIG9dr5eMi/reWcJHNZ1lGZng=
-github.com/ThiraSoft/golem v0.53.0/go.mod h1:4Gc5RtJodYGrX1EGF0P3BgO99UQ4xmwLCc2Niwn+FwY=
+github.com/ThiraSoft/golem v0.56.0 h1:gHjaRtiATuHFRJleEZcxJNnoDWC5nhOT3JGeImfbEbc=
+github.com/ThiraSoft/golem v0.56.0/go.mod h1:BUoI6kAj5ZEa2XWRE1Irs/d1IiewkVUBhC3Vh66Nkn0=
 github.com/ebitengine/purego v0.10.0 h1:QIw4xfpWT6GWTzaW5XEKy3HXoqrJGx1ijYHzTF0/ISU=
 github.com/ebitengine/purego v0.10.0/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=
 github.com/hajimehoshi/go-mp3 v0.3.4 h1:NUP7pBYH8OguP4diaTZ9wJbUbk3tC0KlfzsEpWmYj68=

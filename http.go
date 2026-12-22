@@ -169,6 +169,10 @@ type serverOptions struct {
 	// prepare charge ce dont un énoncé aura besoin avant qu'on l'accepte :
 	// une carte pleine se dit à la requête. nil : rien à préparer.
 	prepare func(synthese.Enonce) error
+	// liberer rend la mémoire de Qwen3-TTS à la carte, faux s'il parle.
+	liberer func() bool
+	// libererVoxtral est la même chose pour Voxtral, faux s'il transcrit.
+	libererVoxtral func() bool
 }
 
 // autotuneOff rend les réglages de Nova, effet éteint : l'autotune d'un
@@ -232,12 +236,7 @@ func newServerWith(c *synthese.Controleur, synth Synthesizer, defaultVoice strin
 	// Synthèse compatible OpenAI : rend l'audio au client au lieu de le jouer.
 	mux.HandleFunc("/v1/audio/speech", speech(synth, s))
 	mux.HandleFunc("/v1/audio/transcriptions", transcriptions(stt))
-	// La transcription en direct, si le transcripteur la sait.
-	var flux TranscripteurFlux
-	if f, ok := stt.(TranscripteurFlux); ok {
-		flux = f
-	}
-	mux.HandleFunc("/v1/audio/transcriptions/stream", transcriptionsFlux(flux))
+	mux.HandleFunc("/v1/audio/transcriptions/stream", transcriptionsFlux(stt))
 
 	mux.HandleFunc("/skip", func(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"interrupted": c.Skip()})
@@ -266,6 +265,24 @@ func newServerWith(c *synthese.Controleur, synth Synthesizer, defaultVoice strin
 			"force_min": synthese.ForceMin,
 			"force_max": synthese.ForceMax,
 		})
+	})
+
+	// La mémoire de la carte tout de suite, sans attendre l'inactivité. Le
+	// prochain énoncé qui demande Qwen le recharge.
+	mux.HandleFunc("POST /engines/qwen/unload", func(w http.ResponseWriter, r *http.Request) {
+		if o.liberer != nil && !o.liberer() {
+			respondError(w, http.StatusConflict, "the engine is speaking")
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
+	})
+
+	mux.HandleFunc("POST /engines/voxtral/unload", func(w http.ResponseWriter, r *http.Request) {
+		if o.libererVoxtral != nil && !o.libererVoxtral() {
+			respondError(w, http.StatusConflict, "the model is transcribing")
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
 	})
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
