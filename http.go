@@ -161,6 +161,11 @@ func newServer(c *synthese.Controleur, synth Synthesizer, defaultVoice string, k
 
 // serverOptions est ce que newServer ne prend pas en arguments : l'autotune
 // et le second moteur.
+// dechargeables nomme les modèles qui ont une route de déchargement. Pocket
+// ferme tout le moteur de parole, Qwen compris.
+var dechargeables = []string{synthese.MoteurQwen, synthese.MoteurPocket, modeleKyutai,
+	modeleVoxtral, modeleVoxtralCPU, modeleGemma, modeleGemmaCPU}
+
 type serverOptions struct {
 	autotune      autotune.Params
 	defaultEngine string
@@ -169,10 +174,8 @@ type serverOptions struct {
 	// prepare charge ce dont un énoncé aura besoin avant qu'on l'accepte :
 	// une carte pleine se dit à la requête. nil : rien à préparer.
 	prepare func(synthese.Enonce) error
-	// liberer rend la mémoire de Qwen3-TTS à la carte, faux s'il parle.
-	liberer func() bool
-	// decharger est la même chose pour les modèles de transcription et de
-	// traduction, par nom : la carte et le processeur ont chacun le leur.
+	// decharger rend la mémoire d'un modèle, par nom, faux s'il travaille : la
+	// carte et le processeur ont chacun le leur.
 	decharger   map[string]func() bool
 	traducteurs traducteurs
 }
@@ -271,26 +274,27 @@ func newServerWith(c *synthese.Controleur, synth Synthesizer, defaultVoice strin
 		})
 	})
 
-	// La mémoire de la carte tout de suite, sans attendre l'inactivité. Le
-	// prochain énoncé qui demande Qwen le recharge.
-	mux.HandleFunc("POST /engines/qwen/unload", func(w http.ResponseWriter, r *http.Request) {
-		if o.liberer != nil && !o.liberer() {
-			respondError(w, http.StatusConflict, "the engine is speaking")
-			return
-		}
-		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
-	})
-
-	for _, nom := range []string{modeleVoxtral, modeleVoxtralCPU, modeleGemma, modeleGemmaCPU} {
-		decharger := o.decharger[nom]
-		mux.HandleFunc("POST /engines/"+nom+"/unload", func(w http.ResponseWriter, r *http.Request) {
-			if decharger != nil && !decharger() {
-				respondError(w, http.StatusConflict, "the model is working")
+	// La mémoire tout de suite, sans attendre l'inactivité : un modèle, ou
+	// tous. La prochaine demande recharge celui qu'il lui faut.
+	decharger := func(noms ...string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var occupes []string
+			for _, nom := range noms {
+				if f := o.decharger[nom]; f != nil && !f() {
+					occupes = append(occupes, nom)
+				}
+			}
+			if len(occupes) > 0 {
+				respondError(w, http.StatusConflict, "still working: "+strings.Join(occupes, ", "))
 				return
 			}
 			respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
-		})
+		}
 	}
+	for _, nom := range dechargeables {
+		mux.HandleFunc("POST /engines/"+nom+"/unload", decharger(nom))
+	}
+	mux.HandleFunc("POST /engines/unload", decharger(dechargeables...))
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"status": "ok"})

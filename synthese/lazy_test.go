@@ -62,3 +62,22 @@ func TestLibererCarte(t *testing.T) {
 	}
 	m.mu.Unlock()
 }
+
+// TestDechargerEnCours : un moteur pris par une demande reste chargé, même
+// avant qu'elle ne parle.
+func TestDechargerEnCours(t *testing.T) {
+	d := NouveauDiffere(func() (*Moteur, error) { return &Moteur{sampleRate: SampleRate}, nil }, 0)
+	if !d.Decharger() {
+		t.Error("moteur endormi : il n'y a rien à décharger")
+	}
+	if _, err := d.prendre(); err != nil {
+		t.Fatal(err)
+	}
+	if d.Decharger() || d.active == nil {
+		t.Error("déchargé sous une demande")
+	}
+	d.rendre()
+	if d.enCours != 0 {
+		t.Errorf("%d demandes en cours", d.enCours)
+	}
+}

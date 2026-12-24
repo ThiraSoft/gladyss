@@ -144,6 +144,8 @@ se pose pas : le flux part dès le premier morceau.
 | `POST /engines/qwen/unload` | Rend tout de suite la mémoire de Qwen3-TTS à la carte (409 s'il parle). Le prochain énoncé Qwen le recharge. |
 | `POST /v1/audio/translations` | Transcrit un fichier WAV et rend le texte traduit, du français vers l'anglais ou l'inverse. |
 | `POST /v1/translations` | Traduit un texte. |
+| `POST /engines/unload` | Décharge tous les modèles. Un 409 nomme ceux qui travaillent ; les autres sont déchargés. |
+| `POST /engines/pocket/unload`, `/engines/kyutai/unload` | Pour le moteur de parole entier, Qwen compris, et pour la transcription Kyutai. |
 | `POST /engines/voxtral/unload` | La même chose pour Voxtral sur la carte (409 s'il transcrit). |
 | `POST /engines/voxtral-cpu/unload` | Pour Voxtral sur le processeur : la mémoire revient au système. |
 | `POST /engines/gemma/unload`, `/engines/gemma-cpu/unload` | Pour le modèle qui traduit, sur la carte ou sur le processeur (409 s'il traduit). |

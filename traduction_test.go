@@ -117,6 +117,26 @@ func TestDechargerParNom(t *testing.T) {
 	}
 	decharger("gemma", http.StatusOK) // pas configuré : rien à rendre
 	decharger("inconnu", http.StatusNotFound)
+
+	// Tout d'un coup : celui qui travaille reste, les autres sont vidés.
+	tout := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/engines/unload", nil))
+		return rec
+	}
+	for _, tr := range []*TranscripteurDiffere{carte, cpu} {
+		if _, err := tr.prendre(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cpu.rendre()
+	if rec := tout(); rec.Code != http.StatusConflict || !strings.HasSuffix(strings.TrimSpace(rec.Body.String()), `still working: voxtral"}`) || cpu.charge || !carte.charge {
+		t.Errorf("%d %s, carte %v, processeur %v", rec.Code, rec.Body, carte.charge, cpu.charge)
+	}
+	carte.rendre()
+	if rec := tout(); rec.Code != http.StatusOK || carte.charge {
+		t.Errorf("%d, carte %v", rec.Code, carte.charge)
+	}
 }
 
 func TestTraduireRefus(t *testing.T) {

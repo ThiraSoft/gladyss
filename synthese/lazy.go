@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -22,6 +23,7 @@ type Differe struct {
 
 	mu          sync.Mutex
 	active      *Moteur
+	enCours     int // demandes qui tiennent le moteur : il n'est pas déchargé
 	lastUsed    time.Time
 	knownVoices []string
 	sampleRate  int
@@ -52,7 +54,29 @@ func NouveauDiffere(factory func() (*Moteur, error), idleTimeout time.Duration) 
 func (m *Differe) ensureStarted() (*Moteur, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.demarrer()
+}
 
+// prendre est ensureStarted pour une demande, qui finit par rendre.
+func (m *Differe) prendre() (*Moteur, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	engine, err := m.demarrer()
+	if err == nil {
+		m.enCours++
+	}
+	return engine, err
+}
+
+func (m *Differe) rendre() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.enCours--
+	m.lastUsed = time.Now()
+}
+
+// demarrer s'appelle avec le verrou.
+func (m *Differe) demarrer() (*Moteur, error) {
 	m.lastUsed = time.Now()
 	if m.active != nil {
 		return m.active, nil
@@ -79,37 +103,32 @@ func (m *Differe) Demarrer() error {
 }
 
 func (m *Differe) Speak(ctx context.Context, e Enonce) error {
-	engine, err := m.ensureStarted()
+	engine, err := m.prendre()
 	if err != nil {
 		return err
 	}
-	err = engine.Speak(ctx, e)
-	m.mu.Lock()
-	m.lastUsed = time.Now()
-	m.mu.Unlock()
-	return err
+	defer m.rendre()
+	return engine.Speak(ctx, e)
 }
 
 // Preparer réveille le moteur et charge ce dont l'énoncé aura besoin
 // (cf. Moteur.Preparer).
 func (m *Differe) Preparer(e Enonce) error {
-	engine, err := m.ensureStarted()
+	engine, err := m.prendre()
 	if err != nil {
 		return err
 	}
+	defer m.rendre()
 	return engine.Preparer(e)
 }
 
 func (m *Differe) SynthesizeTo(ctx context.Context, e Enonce, out io.Writer) (int, error) {
-	engine, err := m.ensureStarted()
+	engine, err := m.prendre()
 	if err != nil {
 		return m.SampleRate(), err
 	}
-	rate, err := engine.SynthesizeTo(ctx, e, out)
-	m.mu.Lock()
-	m.lastUsed = time.Now()
-	m.mu.Unlock()
-	return rate, err
+	defer m.rendre()
+	return engine.SynthesizeTo(ctx, e, out)
 }
 
 // SampleRate est renvoyé sans réveiller le moteur : c'est une
@@ -139,6 +158,22 @@ func (m *Differe) LibererCarte() bool {
 	return m.active == nil || m.active.LibererCarte()
 }
 
+// Decharger ferme le moteur entier, Pocket et Qwen, sans attendre
+// l'inactivité. Faux s'il sert.
+func (m *Differe) Decharger() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == nil {
+		return true
+	}
+	if m.enCours > 0 || !m.active.FermerSiLibre() {
+		return false
+	}
+	m.active = nil
+	debug.FreeOSMemory()
+	return true
+}
+
 func (m *Differe) watchIdle() {
 	defer m.wg.Done()
 	check := time.NewTicker(time.Minute)
@@ -156,7 +191,7 @@ func (m *Differe) watchIdle() {
 func (m *Differe) unloadIfIdle() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active == nil || time.Since(m.lastUsed) < m.idleTimeout {
+	if m.active == nil || m.enCours > 0 || time.Since(m.lastUsed) < m.idleTimeout {
 		return
 	}
 	if !m.active.FermerSiLibre() {

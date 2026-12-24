@@ -278,14 +278,15 @@ func main() {
 
 	// La transcription suit le même principe : modèle chargé à la première
 	// demande, libéré après la même inactivité que la synthèse.
+	decharger := map[string]func() bool{synthese.MoteurPocket: engine.Decharger}
 	var transcripteur Transcriber
 	if *sttDir != "" {
 		td := NouveauTranscripteurDiffere(*sttDir, *idleTimeout)
 		defer td.Close()
 		transcripteur = td
+		decharger[modeleKyutai] = td.Decharger
 	}
 
-	decharger := map[string]func() bool{}
 	if *voxtralFile != "" {
 		carte := NouveauVoxtral(*voxtralFile, true, *idleTimeout)
 		defer carte.Close()
@@ -315,7 +316,7 @@ func main() {
 		opts.qwenVoices = func() []string { return synthese.VoixQwen(qwenDir) }
 		opts.qwenVoice = *qwenVoice
 		opts.prepare = engine.Preparer
-		opts.liberer = engine.LibererCarte
+		decharger[synthese.MoteurQwen] = engine.LibererCarte
 		log.Printf("qwen3tts available, voices in %s (%s by default), %s engine by default", qwenDir, *qwenVoice, *engineName)
 	}
 
