@@ -460,7 +460,8 @@ s'y écrit pendant qu'on parle, puis il est collé dans le champ qui était acti
 ```
 
 - Touche maintenue : on parle, on relâche, c'est collé. Appui bref : la bulle
-  reste ouverte jusqu'à l'appui suivant. Échap ou « Annuler » abandonne.
+  reste ouverte jusqu'à l'appui suivant, ou jusqu'à quatre secondes sans un
+  mot. Échap ou « Annuler » abandonne.
 - « Direct » écrit ce qui est dit ; « Anglais », « Français » et « Espagnol »
   traduisent. Le choix peut changer pendant qu'on parle, et il est gardé dans
   `~/.config/gladyss/dictee.json`.

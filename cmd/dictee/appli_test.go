@@ -189,6 +189,27 @@ func TestAnnuler(t *testing.T) {
 	})
 }
 
+// Quatre secondes sans un mot envoient le texte, sauf si la touche est tenue.
+func TestSilence(t *testing.T) {
+	b, a := lancer(t, "bonjour", 0)
+	silence := func(s float64) (e etat) {
+		dans(a, func() { a.ligne(context.Background(), ligne{Silence: s}, func(func()) {}); e = a.etat })
+		return
+	}
+	b.ev <- evenement{genre: appui}
+	if silence(5) != ecoute {
+		t.Error("la touche est tenue")
+	}
+	b.ev <- evenement{genre: relache}
+	if silence(3.9) != ecoute {
+		t.Error("envoyé trop tôt")
+	}
+	if silence(4) != travail {
+		t.Error("pas envoyé")
+	}
+	attendre(t, b, "le collage", func() bool { return b.colle == "kate:bonjour" })
+}
+
 // Le focus a changé pendant la dictée : le texte n'est pas collé ailleurs.
 func TestAutreFenetre(t *testing.T) {
 	b, a := lancer(t, "bonjour", 0)

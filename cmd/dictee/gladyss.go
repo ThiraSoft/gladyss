@@ -20,6 +20,7 @@ type gladyss struct{ adresse, modele, traducteur string }
 // ligne est une ligne de la transcription en direct.
 type ligne struct {
 	Text        string
+	Silence     float64 // secondes de son écoutées depuis le dernier mot
 	Final       *string
 	Translation *string
 	Error       string

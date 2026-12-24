@@ -22,6 +22,7 @@ var modes = []struct{ nom, vers string }{
 
 const (
 	appuiCourt  = 350 * time.Millisecond // en dessous, la bulle reste ouverte
+	silenceMax  = 4.0                    // secondes sans mot, bulle ouverte, avant d'envoyer
 	queue       = 250 * time.Millisecond // de son après l'arrêt, pour le dernier mot
 	dureeMax    = 9*time.Minute + 45*time.Second
 	resteFini   = 1100 * time.Millisecond
@@ -53,6 +54,7 @@ type appli struct {
 	annuler context.CancelFunc
 	arreter func() // finit le son
 	appuye  time.Time
+	tenue   bool // la touche l'est encore
 	cible   fenetre
 	vers    string // la traduction demandée à gladyss avec le son
 	source  string // le texte final, avant traduction
@@ -129,6 +131,7 @@ func (a *appli) evenement(e evenement) {
 			a.commencer()
 		}
 	case relache:
+		a.tenue = false
 		if a.etat == ecoute && time.Since(a.appuye) >= appuiCourt {
 			a.finir()
 		}
@@ -175,6 +178,7 @@ func (a *appli) commencer() {
 	n := a.n
 	a.annuler = annuler
 	a.appuye = time.Now()
+	a.tenue = true
 	a.etat = ecoute
 	a.source, a.cible = "", fenetre{}
 	a.v = vue{glisse: a.v.glisse, survol: -1, polices: a.v.polices, echelle: a.v.echelle}
@@ -260,6 +264,8 @@ func (a *appli) ligne(ctx context.Context, l ligne, faire func(func())) {
 	case a.etat == fini || a.etat == rate:
 	case l.Error != "" && a.vers != "-":
 		a.manquer(l.Error)
+	case l.Silence >= silenceMax && a.etat == ecoute && !a.tenue:
+		a.finir()
 	case l.Text != "":
 		a.v.ajouter(l.Text, time.Now())
 	case l.Final != nil:
