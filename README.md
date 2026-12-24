@@ -438,7 +438,8 @@ curl localhost:8420/v1/audio/translations -F file=@phrase.wav -F model=voxtral-c
 curl -N --data-binary @phrase.pcm 'localhost:8420/v1/audio/transcriptions/stream?model=voxtral-cpu&translate=en&use=prompt'
 ```
 
-- `to` : `en` (par défaut) ou `fr`. L'autre langue est celle de départ.
+- `to` : `en` (par défaut) ou `es`, depuis le français, ou `fr`, depuis
+  l'anglais ou l'espagnol.
 - `use` : `message` (par défaut, un texte naturel), `prompt` (pour un modèle
   d'images ou de vidéos : tous les détails, les mouvements de caméra, rien
   d'adouci) ou `code` (pour un agent de programmation : noms, commandes et
@@ -447,6 +448,35 @@ curl -N --data-binary @phrase.pcm 'localhost:8420/v1/audio/transcriptions/stream
   carte refuse le modèle, il tourne sur le processeur.
 
 En direct, le modèle se charge pendant qu'on parle.
+
+### La bulle de dictée du bureau
+
+`cmd/dictee` est un client à part, pour KDE sous Wayland. La touche `Inser`
+ouvre une bulle au-dessus des fenêtres, sans leur prendre le focus ; le texte
+s'y écrit pendant qu'on parle, puis il est collé dans le champ qui était actif.
+
+```bash
+./cmd/dictee/installer.sh    # construit, installe et lance dictee.service
+```
+
+- Touche maintenue : on parle, on relâche, c'est collé. Appui bref : la bulle
+  reste ouverte jusqu'à l'appui suivant. Échap ou « Annuler » abandonne.
+- « Direct » écrit ce qui est dit ; « Anglais », « Français » et « Espagnol »
+  traduisent. Le choix peut changer pendant qu'on parle, et il est gardé dans
+  `~/.config/gladyss/dictee.json`.
+- Le texte reste dans le presse-papiers. Si une autre fenêtre a pris le focus
+  entre-temps, il n'est que copié. Les terminaux reçoivent Ctrl+Maj+V, les
+  autres Ctrl+V.
+- La touche se change dans la configuration du système, Raccourcis clavier,
+  « Dictée ». Mieux vaut une touche seule : dans une combinaison, lâcher un
+  modificateur avant la touche en déclenche une autre. `Maj+Inser` colle
+  toujours.
+- `-modele` et `-traducteur` choisissent la carte ou le processeur (par défaut
+  `voxtral-cpu` et `gemma-cpu`).
+
+Il faut `pw-record` (PipeWire) et `wl-copy` (wl-clipboard). Pour la retirer :
+`systemctl --user disable --now dictee`, puis effacer `~/.local/bin/dictee` et
+`~/.config/systemd/user/dictee.service`.
 
 ## Configuration & Options
 

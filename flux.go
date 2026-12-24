@@ -191,7 +191,7 @@ func lirePCM(ctx context.Context, pcm io.Reader, ecrire func([]float32)) error {
 // met un instant à se fermer (le modèle vide sa fin).
 var attenteFlux = 2 * time.Second
 
-// ?translate=en (ou fr) ajoute, après final, le texte traduit :
+// ?translate=en (ou fr, es) ajoute, après final, le texte traduit :
 // {"translation":…}, ou {"error":…} si seule la traduction a échoué.
 func transcriptionsFlux(tous Transcriber, trads traducteurs) http.HandlerFunc {
 	place := make(chan struct{}, 1)
