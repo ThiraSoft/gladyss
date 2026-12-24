@@ -8,8 +8,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // wayland est un client du protocole, écrit à la main : la bulle n'en demande
@@ -398,17 +400,28 @@ func (w *wayland) Echelle() int {
 // taper appuie sur des touches dans l'ordre et les relâche dans l'autre. Les
 // codes sont ceux du noyau.
 func (w *wayland) taper(touches ...uint32) error {
+	if err := w.touches(touches, 1); err != nil {
+		return err
+	}
+	time.Sleep(tenue)
+	envers := slices.Clone(touches)
+	slices.Reverse(envers)
+	return w.touches(envers, 0)
+}
+
+// tenue est la durée d'appui : une application qui lit le clavier à chaque
+// image, comme neonmux, ne voit pas une touche relâchée aussitôt.
+const tenue = 60 * time.Millisecond
+
+func (w *wayland) touches(touches []uint32, etat uint32) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.clavier == 0 {
 		return errors.New("ce bureau ne laisse pas simuler le clavier")
 	}
-	for _, t := range touches {
-		w.requete(w.clavier, 10, t, uint32(1))
-	}
 	var err error
-	for i := len(touches) - 1; i >= 0; i-- {
-		err = w.requete(w.clavier, 10, touches[i], uint32(0))
+	for _, t := range touches {
+		err = w.requete(w.clavier, 10, t, etat)
 	}
 	return err
 }
