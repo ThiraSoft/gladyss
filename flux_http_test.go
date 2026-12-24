@@ -76,7 +76,7 @@ func ouvrirFlux(t *testing.T, ctx context.Context, url string) (*io.PipeWriter, 
 }
 
 func TestFluxSegmentsAvantLaFin(t *testing.T) {
-	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}))
+	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}, nil))
 	defer srv.Close()
 	pw, resp := ouvrirFlux(t, context.Background(), srv.URL+"?rate=24000")
 	defer resp.Body.Close()
@@ -102,7 +102,7 @@ func TestFluxSegmentsAvantLaFin(t *testing.T) {
 func TestFluxOccupe(t *testing.T) {
 	defer func(d time.Duration) { attenteFlux = d }(attenteFlux)
 	attenteFlux = 50 * time.Millisecond
-	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}))
+	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}, nil))
 	defer srv.Close()
 	pw, resp := ouvrirFlux(t, context.Background(), srv.URL)
 	defer resp.Body.Close()
@@ -131,7 +131,7 @@ func TestFluxOccupe(t *testing.T) {
 }
 
 func TestFluxFrequence(t *testing.T) {
-	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}))
+	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}, nil))
 	defer srv.Close()
 	for url, code := range map[string]int{
 		"?rate=16000": http.StatusBadRequest,
@@ -152,12 +152,12 @@ func TestFluxFrequence(t *testing.T) {
 
 func TestFluxSansModele(t *testing.T) {
 	rec := httptest.NewRecorder()
-	transcriptionsFlux(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x")))
+	transcriptionsFlux(nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x")))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("sans modèle: code %d, want 503", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	transcriptionsFlux(&fauxFlux{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	transcriptionsFlux(&fauxFlux{}, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET: code %d, want 405", rec.Code)
 	}
@@ -167,7 +167,7 @@ func TestFluxSansModele(t *testing.T) {
 // la route occupée.
 func TestFluxClientCoupe(t *testing.T) {
 	f := &fauxFlux{}
-	srv := httptest.NewServer(transcriptionsFlux(f))
+	srv := httptest.NewServer(transcriptionsFlux(f, nil))
 	defer srv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	pw, resp := ouvrirFlux(t, ctx, srv.URL)
@@ -201,7 +201,7 @@ func TestFluxClientCoupe(t *testing.T) {
 }
 
 func TestFluxErreur(t *testing.T) {
-	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{err: errors.New("modèle en panne")}))
+	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{err: errors.New("modèle en panne")}, nil))
 	defer srv.Close()
 	resp, err := http.Post(srv.URL, "application/octet-stream", strings.NewReader("x"))
 	if err != nil {
@@ -243,7 +243,7 @@ func TestFluxMonteDansLeServeur(t *testing.T) {
 // Annuler puis reparler aussitôt : le second flux attend que le premier ait
 // fini de se fermer, au lieu d'un 409.
 func TestFluxAttendLaPlace(t *testing.T) {
-	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}))
+	srv := httptest.NewServer(transcriptionsFlux(&fauxFlux{}, nil))
 	defer srv.Close()
 	pw, resp := ouvrirFlux(t, context.Background(), srv.URL)
 	defer resp.Body.Close()

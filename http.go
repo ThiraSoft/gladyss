@@ -171,8 +171,11 @@ type serverOptions struct {
 	prepare func(synthese.Enonce) error
 	// liberer rend la mémoire de Qwen3-TTS à la carte, faux s'il parle.
 	liberer func() bool
-	// libererVoxtral est la même chose pour Voxtral, faux s'il transcrit.
+	// libererVoxtral est la même chose pour Voxtral, sur la carte et sur le
+	// processeur, faux s'il transcrit ; libererGemma pour la traduction.
 	libererVoxtral func() bool
+	libererGemma   func() bool
+	traducteurs    traducteurs
 }
 
 // autotuneOff rend les réglages de Nova, effet éteint : l'autotune d'un
@@ -236,7 +239,9 @@ func newServerWith(c *synthese.Controleur, synth Synthesizer, defaultVoice strin
 	// Synthèse compatible OpenAI : rend l'audio au client au lieu de le jouer.
 	mux.HandleFunc("/v1/audio/speech", speech(synth, s))
 	mux.HandleFunc("/v1/audio/transcriptions", transcriptions(stt))
-	mux.HandleFunc("/v1/audio/transcriptions/stream", transcriptionsFlux(stt))
+	mux.HandleFunc("/v1/audio/transcriptions/stream", transcriptionsFlux(stt, o.traducteurs))
+	mux.HandleFunc("POST /v1/audio/translations", traductionsAudio(stt, o.traducteurs))
+	mux.HandleFunc("POST /v1/translations", traductions(o.traducteurs))
 
 	mux.HandleFunc("/skip", func(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"interrupted": c.Skip()})
@@ -280,6 +285,14 @@ func newServerWith(c *synthese.Controleur, synth Synthesizer, defaultVoice strin
 	mux.HandleFunc("POST /engines/voxtral/unload", func(w http.ResponseWriter, r *http.Request) {
 		if o.libererVoxtral != nil && !o.libererVoxtral() {
 			respondError(w, http.StatusConflict, "the model is transcribing")
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
+	})
+
+	mux.HandleFunc("POST /engines/gemma/unload", func(w http.ResponseWriter, r *http.Request) {
+		if o.libererGemma != nil && !o.libererGemma() {
+			respondError(w, http.StatusConflict, "the model is translating")
 			return
 		}
 		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})

@@ -156,7 +156,7 @@ var coeurs struct {
 }
 
 // tousLesCoeurs lève la limite de processeur.go le temps d'une transcription
-// de Voxtral sur le processeur, et rend de quoi la remettre. La synthèse va
+// de Voxtral ou d'une traduction sur le processeur, et rend de quoi la remettre. La synthèse va
 // déjà plus vite que la voix sur la moitié des cœurs ; Voxtral a besoin de
 // tous pour la suivre. Un GOMAXPROCS donné dans l'environnement est respecté.
 func tousLesCoeurs() (rendre func()) {
@@ -176,20 +176,4 @@ func tousLesCoeurs() (rendre func()) {
 			runtime.GOMAXPROCS(coeurs.avant)
 		}
 	}
-}
-
-// Decharger ferme le modèle tout de suite s'il ne transcrit rien, sans
-// attendre l'inactivité. La prochaine demande le recharge.
-func (t *TranscripteurDiffere) Decharger() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.actif == nil {
-		return true
-	}
-	if t.enCours > 0 {
-		return false
-	}
-	_ = t.actif.Close()
-	t.actif = nil
-	return true
 }

@@ -68,7 +68,7 @@ func TestDecharger(t *testing.T) {
 		t.Error("déchargé pendant une transcription")
 	}
 	tr.rendre()
-	if !tr.Decharger() || tr.actif != nil {
+	if !tr.Decharger() || tr.charge {
 		t.Error("toujours chargé")
 	}
 }

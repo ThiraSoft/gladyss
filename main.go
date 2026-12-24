@@ -47,6 +47,8 @@ type userConfig struct {
 	// Voxtral est le fichier GGUF de Voxtral Realtime, le second modèle de
 	// transcription (cf. voxtral.go).
 	Voxtral string `json:"voxtral"`
+	// Gemma est le fichier GGUF du modèle qui traduit (cf. traduction.go).
+	Gemma string `json:"gemma"`
 	// Autotune : true, false ou un objet de réglages posés sur ceux de Nova
 	// (cf. audio/autotune.Override). Absent : éteint.
 	Autotune *autotune.Override `json:"autotune"`
@@ -128,7 +130,7 @@ func main() {
 		}
 	}
 
-	defIdleTimeout := 15 * time.Minute
+	defIdleTimeout := 30 * time.Minute
 	if cfg.IdleTimeout != "" {
 		if d, err := time.ParseDuration(cfg.IdleTimeout); err == nil {
 			defIdleTimeout = d
@@ -152,6 +154,11 @@ func main() {
 	defVoxtral := cfg.Voxtral
 	if v := os.Getenv("GLADYSS_VOXTRAL"); v != "" {
 		defVoxtral = v
+	}
+
+	defGemma := cfg.Gemma
+	if v := os.Getenv("GLADYSS_GEMMA"); v != "" {
+		defGemma = v
 	}
 
 	defAutotune := autotuneOff()
@@ -182,6 +189,8 @@ func main() {
 		"speech to text model directory (Kyutai stt-1b-en_fr); empty disables /v1/audio/transcriptions")
 	voxtralFile := flag.String("voxtral", defVoxtral,
 		"Voxtral Mini 4B Realtime GGUF file, for the transcription models voxtral (Vulkan card) and voxtral-cpu; empty disables both")
+	gemmaFile := flag.String("gemma", defGemma,
+		"chat model GGUF file (Gemma 4 E2B) that translates between French and English, as gemma (Vulkan card) and gemma-cpu; empty disables translation")
 	engineName := flag.String("engine", defEngine, "default synthesis engine: pocket (Pocket TTS, processor) or qwen (Qwen3-TTS, Vulkan card)")
 	qwenVoice := flag.String("qwen-voice", defQwenVoice, "default Qwen3-TTS voice, from the qwen voices directory")
 	autotuneOn := flag.Bool("autotune", defAutotune.Enabled,
@@ -270,13 +279,24 @@ func main() {
 		transcripteur = transcripteurs{transcripteur, map[string]Transcriber{
 			modeleVoxtral: carte, modeleVoxtralCPU: processeur,
 		}}
-		libererVoxtral = carte.Decharger
+		libererVoxtral = toutDecharger(carte.Decharger, processeur.Decharger)
+	}
+
+	var trads traducteurs
+	var libererGemma func() bool
+	if *gemmaFile != "" {
+		carte := NouveauGemma(*gemmaFile, true, *idleTimeout)
+		defer carte.Close()
+		processeur := NouveauGemma(*gemmaFile, false, *idleTimeout)
+		defer processeur.Close()
+		trads = traducteurs{modeleGemma: carte, modeleGemmaCPU: processeur}
+		libererGemma = toutDecharger(carte.Decharger, processeur.Decharger)
 	}
 
 	controller := synthese.NouveauControleur(engine)
 	controller.Start()
 
-	opts := serverOptions{autotune: defAutotune, defaultEngine: *engineName, libererVoxtral: libererVoxtral}
+	opts := serverOptions{autotune: defAutotune, defaultEngine: *engineName, libererVoxtral: libererVoxtral, libererGemma: libererGemma, traducteurs: trads}
 	if qwenOn {
 		opts.qwenVoices = func() []string { return synthese.VoixQwen(qwenDir) }
 		opts.qwenVoice = *qwenVoice
@@ -295,7 +315,7 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("listening on http://%s — POST /say, /v1/audio/speech, /v1/audio/transcriptions(/stream), /skip, /stop, GET /queue, /voices", *addr)
+		log.Printf("listening on http://%s — POST /say, /v1/audio/speech, /v1/audio/transcriptions(/stream), /v1/audio/translations, /v1/translations, /skip, /stop, GET /queue, /voices", *addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}
@@ -318,6 +338,17 @@ func logRequests(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		log.Printf("%s %s (%s)", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
 	})
+}
+
+// toutDecharger essaie chaque déchargement, et dit s'ils ont tous réussi.
+func toutDecharger(decharger ...func() bool) func() bool {
+	return func() bool {
+		tous := true
+		for _, d := range decharger {
+			tous = d() && tous
+		}
+		return tous
+	}
 }
 
 func binaryDir() string {

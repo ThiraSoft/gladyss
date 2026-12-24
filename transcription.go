@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ThiraSoft/golem/audio/decode"
@@ -30,64 +29,11 @@ type modele interface {
 	Close() error
 }
 
-// errChargement signale que le modèle n'a pas pu se charger : ce n'est pas
-// la faute du client.
-var errChargement = errors.New("speech to text model failed to load")
-
-// errFerme répond aux demandes arrivées après l'arrêt du service.
-var errFerme = fmt.Errorf("%w: service shutting down", errChargement)
-
-// TranscripteurDiffere charge le modèle à la première transcription et le
-// décharge après idleTimeout sans activité.
-type TranscripteurDiffere struct {
-	ouvrir      func() (modele, error)
-	idleTimeout time.Duration
-
-	mu      sync.Mutex
-	actif   modele
-	dernier time.Time
-	enCours int  // transcriptions en cours
-	ferme   bool // Close a été appelé : plus de chargement
-
-	quit chan struct{}
-	wg   sync.WaitGroup
-}
+// TranscripteurDiffere est un modèle de transcription chargé à la demande.
+type TranscripteurDiffere struct{ *differe[modele] }
 
 func nouveauTranscripteur(ouvrir func() (modele, error), idleTimeout time.Duration) *TranscripteurDiffere {
-	t := &TranscripteurDiffere{
-		ouvrir:      ouvrir,
-		idleTimeout: idleTimeout,
-		quit:        make(chan struct{}),
-	}
-	if idleTimeout > 0 {
-		periode := min(idleTimeout/2, time.Minute)
-		if periode <= 0 {
-			periode = idleTimeout
-		}
-		t.wg.Add(1)
-		go t.surveiller(periode)
-	}
-	return t
-}
-
-// surveiller ferme le modèle quand il est resté inactif assez longtemps.
-func (t *TranscripteurDiffere) surveiller(periode time.Duration) {
-	defer t.wg.Done()
-	tick := time.NewTicker(periode)
-	defer tick.Stop()
-	for {
-		select {
-		case <-t.quit:
-			return
-		case <-tick.C:
-			t.mu.Lock()
-			if t.actif != nil && t.enCours == 0 && time.Since(t.dernier) >= t.idleTimeout {
-				_ = t.actif.Close()
-				t.actif = nil
-			}
-			t.mu.Unlock()
-		}
-	}
+	return &TranscripteurDiffere{nouveauDiffere(ouvrir, idleTimeout)}
 }
 
 // Transcribe charge le modèle si besoin puis transcrit audio.
@@ -100,42 +46,6 @@ func (t *TranscripteurDiffere) Transcribe(ctx context.Context, audio []byte) (st
 	return transcrireSansPanique(ctx, m, audio)
 }
 
-// prendre charge le modèle si besoin et compte une transcription en cours.
-// Le verrou reste pris pendant le chargement pour qu'un seul appel charge le
-// modèle. Chaque prendre réussi doit être suivi d'un rendre.
-func (t *TranscripteurDiffere) prendre() (modele, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.ferme {
-		return nil, errFerme
-	}
-	if t.actif == nil {
-		m, err := t.ouvrir()
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errChargement, err)
-		}
-		t.actif = m
-	}
-	t.enCours++
-	return t.actif, nil
-}
-
-// rendre termine une transcription commencée par prendre. Il est en defer :
-// une panique du décodeur ne doit pas laisser enCours à 1, ce qui garderait
-// le modèle chargé pour toujours.
-func (t *TranscripteurDiffere) rendre() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.enCours--
-	t.dernier = time.Now()
-	// Close est passé pendant la transcription : c'est la dernière en
-	// cours qui ferme le modèle, jamais Close sous ses pieds.
-	if t.ferme && t.enCours == 0 && t.actif != nil {
-		_ = t.actif.Close()
-		t.actif = nil
-	}
-}
-
 // transcrireSansPanique rend en erreur une panique du modèle : les décodeurs
 // de golem paniquent sur certains fichiers forgés.
 func transcrireSansPanique(ctx context.Context, m modele, audio []byte) (texte string, err error) {
@@ -145,32 +55,6 @@ func transcrireSansPanique(ctx context.Context, m modele, audio []byte) (texte s
 		}
 	}()
 	return m.Transcribe(ctx, audio)
-}
-
-// Close arrête la surveillance et ferme le modèle chargé. Une transcription en
-// cours garde le modèle jusqu'à sa fin et le ferme elle-même : à l'arrêt du
-// service, Close ne doit ni attendre une transcription de 40 s ni libérer des
-// poids encore lus. Un second appel ne fait rien.
-func (t *TranscripteurDiffere) Close() error {
-	t.mu.Lock()
-	if t.ferme {
-		t.mu.Unlock()
-		return nil
-	}
-	t.ferme = true
-	t.mu.Unlock()
-
-	close(t.quit)
-	t.wg.Wait()
-
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.actif == nil || t.enCours > 0 {
-		return nil
-	}
-	err := t.actif.Close()
-	t.actif = nil
-	return err
 }
 
 // NouveauTranscripteurDiffere charge le modèle STT de dir (golem/stt).
@@ -265,7 +149,24 @@ const pasDeTranscription = `speech to text not configured: set -stt, GLADYSS_STT
 
 // transcriptions implémente POST /v1/audio/transcriptions (multipart, champ
 // "file"), à la manière de l'API OpenAI.
-func transcriptions(t Transcriber) http.HandlerFunc {
+func transcriptions(t Transcriber) http.HandlerFunc { return transcrireFichier(t, nil) }
+
+// traductionsAudio implémente POST /v1/audio/translations : la même chose,
+// puis le texte traduit (traduction.go). Le texte d'origine est dans "source".
+func traductionsAudio(t Transcriber, trads traducteurs) http.HandlerFunc {
+	return transcrireFichier(t, func(w http.ResponseWriter, req *http.Request) func(string) {
+		d, tr, ok := trads.demande(w, req.FormValue)
+		if !ok {
+			return nil
+		}
+		return func(source string) { repondreTraduction(w, req, tr, d, source, true) }
+	})
+}
+
+// transcrireFichier transcrit le fichier d'une requête. suite, si elle est
+// donnée, lit le reste de la requête avant la transcription et rend de quoi
+// répondre avec le texte, ou nil si elle a déjà répondu une erreur.
+func transcrireFichier(t Transcriber, suite func(http.ResponseWriter, *http.Request) func(string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			respondError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -291,6 +192,13 @@ func transcriptions(t Transcriber) http.HandlerFunc {
 		if t == nil {
 			respondError(w, http.StatusServiceUnavailable, pasDeTranscription)
 			return
+		}
+
+		repondre := func(text string) { respondJSON(w, http.StatusOK, map[string]string{"text": text}) }
+		if suite != nil {
+			if repondre = suite(w, req); repondre == nil {
+				return
+			}
 		}
 
 		fichier, _, err := req.FormFile("file")
@@ -322,7 +230,7 @@ func transcriptions(t Transcriber) http.HandlerFunc {
 			respondError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		respondJSON(w, http.StatusOK, map[string]string{"text": text})
+		repondre(text)
 	}
 }
 

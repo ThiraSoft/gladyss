@@ -191,7 +191,9 @@ func lirePCM(ctx context.Context, pcm io.Reader, ecrire func([]float32)) error {
 // met un instant à se fermer (le modèle vide sa fin).
 var attenteFlux = 2 * time.Second
 
-func transcriptionsFlux(tous Transcriber) http.HandlerFunc {
+// ?translate=en (ou fr) ajoute, après final, le texte traduit :
+// {"translation":…}, ou {"error":…} si seule la traduction a échoué.
+func transcriptionsFlux(tous Transcriber, trads traducteurs) http.HandlerFunc {
 	place := make(chan struct{}, 1)
 	return func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
@@ -208,6 +210,19 @@ func transcriptionsFlux(tous Transcriber) http.HandlerFunc {
 		if r := req.URL.Query().Get("rate"); r != "" && r != strconv.Itoa(stt.SampleRate) {
 			respondError(w, http.StatusBadRequest, fmt.Sprintf("rate must be %d", stt.SampleRate))
 			return
+		}
+		var trad traducteur
+		var d demandeTraduction
+		if q := req.URL.Query(); q.Get("translate") != "" {
+			var ok bool
+			if d, trad, ok = trads.demande(w, func(k string) string {
+				if k == "to" {
+					k = "translate"
+				}
+				return q.Get(k)
+			}); !ok {
+				return
+			}
 		}
 		attente := time.NewTimer(attenteFlux)
 		select {
@@ -228,6 +243,11 @@ func transcriptionsFlux(tous Transcriber) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.WriteHeader(http.StatusOK)
 		_ = rc.Flush() // le client reçoit les en-têtes avant de finir d'envoyer
+
+		if trad != nil {
+			// Chargé pendant qu'on parle, il est prêt quand on se tait.
+			go trad.Precharger()
+		}
 
 		var mu sync.Mutex
 		enc := json.NewEncoder(w)
@@ -253,5 +273,14 @@ func transcriptionsFlux(tous Transcriber) http.HandlerFunc {
 			return
 		}
 		ecrire(map[string]any{"final": texte})
+		if trad == nil {
+			return
+		}
+		traduit, err := trad.Traduire(req.Context(), d, texte)
+		if err != nil {
+			ecrire(map[string]any{"error": err.Error()})
+			return
+		}
+		ecrire(map[string]any{"translation": traduit})
 	}
 }

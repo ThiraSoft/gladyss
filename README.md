@@ -125,7 +125,10 @@ se pose pas : le flux part dès le premier morceau.
 | `GET /voices` | Catalogue des voix et voix par défaut. |
 | `GET /effects` | Catalogue des effets sonores. |
 | `POST /engines/qwen/unload` | Rend tout de suite la mémoire de Qwen3-TTS à la carte (409 s'il parle). Le prochain énoncé Qwen le recharge. |
-| `POST /engines/voxtral/unload` | La même chose pour Voxtral (409 s'il transcrit). |
+| `POST /v1/audio/translations` | Transcrit un fichier WAV et rend le texte traduit, du français vers l'anglais ou l'inverse. |
+| `POST /v1/translations` | Traduit un texte. |
+| `POST /engines/voxtral/unload` | La même chose pour Voxtral, sur la carte et sur le processeur (409 s'il transcrit). |
+| `POST /engines/gemma/unload` | La même chose pour le modèle qui traduit (409 s'il traduit). |
 | `GET /health` | Sonde de vie. |
 
 `/say` accepte le texte sous trois formes, au choix :
@@ -419,6 +422,32 @@ charge pas, audio de plus de 10 min) termine par une ligne `{"error":"…"}`
 au lieu de `final`. Comme pour la route par fichier, une seconde de silence
 est ajoutée à la fin. Un client qui coupe arrête la transcription aussitôt.
 
+### Traduction
+
+Du français vers l'anglais et l'inverse, par un modèle de discussion que le
+paquet `engine` de golem fait tourner (Gemma 4 E2B, 3,3 Go). Le fichier GGUF
+est donné par `-gemma`, `GLADYSS_GEMMA` ou `"gemma"` dans `config.json` ; sans
+lui, ces routes répondent 503.
+
+```bash
+curl localhost:8420/v1/translations -d '{"text":"elle se retourne","to":"en","use":"prompt"}'
+# {"text":"She turns around."}
+curl localhost:8420/v1/audio/translations -F file=@phrase.wav -F model=voxtral-cpu -F to=en
+# {"source":"…","text":"…"}
+# en direct : une ligne {"translation":…} suit {"final":…}
+curl -N --data-binary @phrase.pcm 'localhost:8420/v1/audio/transcriptions/stream?model=voxtral-cpu&translate=en&use=prompt'
+```
+
+- `to` : `en` (par défaut) ou `fr`. L'autre langue est celle de départ.
+- `use` : `message` (par défaut, un texte naturel), `prompt` (pour un modèle
+  d'images ou de vidéos : tous les détails, les mouvements de caméra, rien
+  d'adouci) ou `code` (pour un agent de programmation : noms, commandes et
+  termes techniques laissés tels quels).
+- `translator` : `gemma-cpu` (par défaut) ou `gemma` (carte graphique). Si la
+  carte refuse le modèle, il tourne sur le processeur.
+
+En direct, le modèle se charge pendant qu'on parle.
+
 ## Configuration & Options
 
 Le service résout sa configuration dans l'ordre suivant :
@@ -433,7 +462,7 @@ Exemple de fichier `~/.config/gladyss/config.json` :
   "voice": "gladyss",
   "speed": 1.1,
   "pitch": 1.0,
-  "idle_timeout": "15m",
+  "idle_timeout": "30m",
   "stt": "/home/moi/models/stt-1b-en_fr",
   "voxtral": "/home/moi/models/Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
   "autotune": {"enabled": true, "metal": 0.2},
@@ -451,7 +480,7 @@ Exemple de fichier `~/.config/gladyss/config.json` :
 -speed   1.0               débit de parole par défaut (0.5 à 3.0)
 -pitch   1.0               hauteur de voix par défaut (0.5 à 2.0)
 -eos-threshold 0.0         seuil de fin de parole du modèle (cf. « Les phrases courtes »)
--idle-timeout 15m          délai d'inactivité avant déchargement du modèle
+-idle-timeout 30m          délai d'inactivité avant déchargement du modèle
 -player  ffplay            lecteur audio recevant du PCM sur stdin
 -converter ffmpeg          applique les filtres hors lecture (/v1/audio/speech)
 -stt     (vide)            répertoire du modèle de transcription ; vide, /v1/audio/transcriptions répond 503
