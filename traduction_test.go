@@ -83,8 +83,8 @@ func TestTraductionAudio(t *testing.T) {
 	}
 }
 
-// Décharger vise la carte et le processeur, et se refuse si l'un travaille.
-func TestToutDecharger(t *testing.T) {
+// Chaque modèle a sa route : décharger la carte laisse le processeur chargé.
+func TestDechargerParNom(t *testing.T) {
 	var c compteurs
 	carte, cpu := nouveauTranscripteur(fabrique(&c, 0), time.Hour), nouveauTranscripteur(fabrique(&c, 0), time.Hour)
 	defer carte.Close()
@@ -94,21 +94,29 @@ func TestToutDecharger(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := newServerWith(nil, nil, "estelle", func() []string { return nil }, 1, 1,
-		serverOptions{libererVoxtral: toutDecharger(carte.Decharger, cpu.Decharger)}, nil)
-	decharger := func() int {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/engines/voxtral/unload", nil))
-		return rec.Code
-	}
 	carte.rendre()
-	if code := decharger(); code != http.StatusConflict || carte.charge || !cpu.charge {
-		t.Errorf("le processeur travaille : %d, carte %v, processeur %v", code, carte.charge, cpu.charge)
+	h := newServerWith(nil, nil, "estelle", func() []string { return nil }, 1, 1,
+		serverOptions{decharger: map[string]func() bool{modeleVoxtral: carte.Decharger, modeleVoxtralCPU: cpu.Decharger}}, nil)
+	decharger := func(nom string, attendu int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/engines/"+nom+"/unload", nil))
+		if rec.Code != attendu {
+			t.Errorf("%s : %d, attendu %d", nom, rec.Code, attendu)
+		}
 	}
+	decharger("voxtral-cpu", http.StatusConflict) // il travaille
 	cpu.rendre()
-	if code := decharger(); code != http.StatusOK || cpu.charge {
-		t.Errorf("tout au repos : %d, processeur %v", code, cpu.charge)
+	decharger("voxtral", http.StatusOK)
+	if carte.charge || !cpu.charge {
+		t.Errorf("carte %v, processeur %v", carte.charge, cpu.charge)
 	}
+	decharger("voxtral-cpu", http.StatusOK)
+	if cpu.charge {
+		t.Error("le processeur est resté chargé")
+	}
+	decharger("gemma", http.StatusOK) // pas configuré : rien à rendre
+	decharger("inconnu", http.StatusNotFound)
 }
 
 func TestTraduireRefus(t *testing.T) {

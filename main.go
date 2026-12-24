@@ -285,7 +285,7 @@ func main() {
 		transcripteur = td
 	}
 
-	var libererVoxtral func() bool
+	decharger := map[string]func() bool{}
 	if *voxtralFile != "" {
 		carte := NouveauVoxtral(*voxtralFile, true, *idleTimeout)
 		defer carte.Close()
@@ -294,24 +294,23 @@ func main() {
 		transcripteur = transcripteurs{transcripteur, map[string]Transcriber{
 			modeleVoxtral: carte, modeleVoxtralCPU: processeur,
 		}}
-		libererVoxtral = toutDecharger(carte.Decharger, processeur.Decharger)
+		decharger[modeleVoxtral], decharger[modeleVoxtralCPU] = carte.Decharger, processeur.Decharger
 	}
 
 	var trads traducteurs
-	var libererGemma func() bool
 	if *gemmaFile != "" {
 		carte := NouveauGemma(*gemmaFile, true, *idleTimeout)
 		defer carte.Close()
 		processeur := NouveauGemma(*gemmaFile, false, *idleTimeout)
 		defer processeur.Close()
 		trads = traducteurs{modeleGemma: carte, modeleGemmaCPU: processeur}
-		libererGemma = toutDecharger(carte.Decharger, processeur.Decharger)
+		decharger[modeleGemma], decharger[modeleGemmaCPU] = carte.Decharger, processeur.Decharger
 	}
 
 	controller := synthese.NouveauControleur(engine)
 	controller.Start()
 
-	opts := serverOptions{autotune: defAutotune, defaultEngine: *engineName, libererVoxtral: libererVoxtral, libererGemma: libererGemma, traducteurs: trads}
+	opts := serverOptions{autotune: defAutotune, defaultEngine: *engineName, decharger: decharger, traducteurs: trads}
 	if qwenOn {
 		opts.qwenVoices = func() []string { return synthese.VoixQwen(qwenDir) }
 		opts.qwenVoice = *qwenVoice
@@ -353,17 +352,6 @@ func logRequests(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		log.Printf("%s %s (%s)", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
 	})
-}
-
-// toutDecharger essaie chaque déchargement, et dit s'ils ont tous réussi.
-func toutDecharger(decharger ...func() bool) func() bool {
-	return func() bool {
-		tous := true
-		for _, d := range decharger {
-			tous = d() && tous
-		}
-		return tous
-	}
 }
 
 func binaryDir() string {

@@ -171,11 +171,10 @@ type serverOptions struct {
 	prepare func(synthese.Enonce) error
 	// liberer rend la mémoire de Qwen3-TTS à la carte, faux s'il parle.
 	liberer func() bool
-	// libererVoxtral est la même chose pour Voxtral, sur la carte et sur le
-	// processeur, faux s'il transcrit ; libererGemma pour la traduction.
-	libererVoxtral func() bool
-	libererGemma   func() bool
-	traducteurs    traducteurs
+	// decharger est la même chose pour les modèles de transcription et de
+	// traduction, par nom : la carte et le processeur ont chacun le leur.
+	decharger   map[string]func() bool
+	traducteurs traducteurs
 }
 
 // autotuneOff rend les réglages de Nova, effet éteint : l'autotune d'un
@@ -282,21 +281,16 @@ func newServerWith(c *synthese.Controleur, synth Synthesizer, defaultVoice strin
 		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
 	})
 
-	mux.HandleFunc("POST /engines/voxtral/unload", func(w http.ResponseWriter, r *http.Request) {
-		if o.libererVoxtral != nil && !o.libererVoxtral() {
-			respondError(w, http.StatusConflict, "the model is transcribing")
-			return
-		}
-		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
-	})
-
-	mux.HandleFunc("POST /engines/gemma/unload", func(w http.ResponseWriter, r *http.Request) {
-		if o.libererGemma != nil && !o.libererGemma() {
-			respondError(w, http.StatusConflict, "the model is translating")
-			return
-		}
-		respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
-	})
+	for _, nom := range []string{modeleVoxtral, modeleVoxtralCPU, modeleGemma, modeleGemmaCPU} {
+		decharger := o.decharger[nom]
+		mux.HandleFunc("POST /engines/"+nom+"/unload", func(w http.ResponseWriter, r *http.Request) {
+			if decharger != nil && !decharger() {
+				respondError(w, http.StatusConflict, "the model is working")
+				return
+			}
+			respondJSON(w, http.StatusOK, map[string]any{"unloaded": true})
+		})
+	}
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"status": "ok"})
