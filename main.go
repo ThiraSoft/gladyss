@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,6 +78,20 @@ func loadUserConfig() userConfig {
 		}
 	}
 	return userConfig{}
+}
+
+// modeleInstalle est le chemin d'un modèle qu'install.sh a téléchargé, vide
+// s'il n'y est pas.
+func modeleInstalle(nom string) string {
+	dossier := os.Getenv("XDG_DATA_HOME")
+	if dossier == "" {
+		dossier = filepath.Join(os.Getenv("HOME"), ".local", "share")
+	}
+	chemin := filepath.Join(dossier, "gladyss", "modeles", nom)
+	if _, err := os.Stat(chemin); err != nil {
+		return ""
+	}
+	return chemin
 }
 
 func main() {
@@ -151,12 +166,12 @@ func main() {
 		defSTT = v
 	}
 
-	defVoxtral := cfg.Voxtral
+	defVoxtral := cmp.Or(cfg.Voxtral, modeleInstalle("Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf"))
 	if v := os.Getenv("GLADYSS_VOXTRAL"); v != "" {
 		defVoxtral = v
 	}
 
-	defGemma := cfg.Gemma
+	defGemma := cmp.Or(cfg.Gemma, modeleInstalle("gemma-4-E2B-it-QAT-Q4_0.gguf"))
 	if v := os.Getenv("GLADYSS_GEMMA"); v != "" {
 		defGemma = v
 	}

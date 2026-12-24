@@ -16,8 +16,8 @@ usage() {
 Usage: ./uninstall.sh [options]
 
 Retire sans demander : le client `gladyss` du PATH et le binaire construit.
-Demande avant de retirer : les poids du modèle, les voix clonées, la
-configuration utilisateur.
+Demande avant de retirer : les poids du modèle, les modèles de dictée, les voix
+clonées, la configuration utilisateur.
 
   --yes        Répond oui à toutes les questions — retire tout, sans demander
   --bin-dir D  Où le client a été installé (défaut: ~/.local/bin)
@@ -87,6 +87,22 @@ fi
 autre="$HOME/.cache/huggingface/hub/models--kyutai--pocket-tts"
 if [ -d "$autre" ]; then
   echo "note : $autre est là aussi (poids de clonage, obtenus à la main) — laissé en place"
+fi
+
+# --- Modèles de dictée --------------------------------------------------------
+etape "Modèles de dictée"
+MODELES="${XDG_DATA_HOME:-$HOME/.local/share}/gladyss/modeles"
+if [ -d "$MODELES" ]; then
+  echo "$(du -sh "$MODELES" | cut -f1) dans $MODELES"
+  if demander "Retirer les modèles de transcription et de traduction ?"; then
+    rm -f "$MODELES"/*.gguf "$MODELES"/*.gguf.partiel
+    rmdir "$MODELES" "$(dirname "$MODELES")" 2>/dev/null || true
+    echo "  retirés"
+  else
+    echo "  gardés"
+  fi
+else
+  echo "aucun modèle téléchargé par install.sh"
 fi
 
 # --- Voix clonées -------------------------------------------------------------

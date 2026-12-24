@@ -9,6 +9,7 @@ INSTALLER_CLI=1
 VERIFIER=1
 TELECHARGER=1
 SANS_QUESTION=0
+DICTEE=0
 
 # Le dépôt public de Kyutai : les poids du catalogue, sans le clonage de voix.
 # Celui qui porte le clonage est sous conditions, et c'est à l'utilisateur de
@@ -24,7 +25,10 @@ Usage: ./install.sh [options]
   --no-cli     N'installe pas le client `gladyss` dans le PATH
   --no-check   Saute la vérification finale (qui charge le modèle et parle)
   --no-model   Ne télécharge pas les poids absents du cache Hugging Face
-  --yes        Ne demande pas confirmation avant de télécharger les poids
+  --yes        Ne demande pas confirmation avant de télécharger les poids de la
+               voix ; les modèles de dictée ne viennent qu'avec --dictee
+  --dictee     Télécharge aussi, sans demander, les modèles de transcription et
+               de traduction (6,2 Go)
   --bin-dir D  Où installer le client (défaut: ~/.local/bin)
 USAGE
 }
@@ -35,6 +39,7 @@ while [[ $# -gt 0 ]]; do
     --no-check) VERIFIER=0; shift ;;
     --no-model) TELECHARGER=0; shift ;;
     --yes|-y)   SANS_QUESTION=1; shift ;;
+    --dictee)   DICTEE=1; shift ;;
     --bin-dir)  BIN_DIR="$2"; shift 2 ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "Option inconnue : $1" >&2; usage; exit 1 ;;
@@ -126,6 +131,61 @@ if [ "$TELECHARGER" -eq 1 ]; then
     VERIFIER=0
     echo "poids absents — le service tournera mais ne pourra pas parler"
   fi
+fi
+
+# --- Modèles de dictée --------------------------------------------------------
+# Facultatifs et lourds : la question se pose pour chacun, et le silence vaut
+# non. Le service les trouve seul à cet endroit ; un modèle déjà donné dans
+# config.json ou par l'environnement n'est pas proposé.
+MODELES="${XDG_DATA_HOME:-$HOME/.local/share}/gladyss/modeles"
+
+somme() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# modele clé description taille dépôt fichier sha256
+modele() {
+  local cle="$1" quoi="$2" taille="$3" depot="$4" fichier="$5" attendue="$6" variable reponse
+  variable="GLADYSS_$(printf %s "$cle" | tr '[:lower:]' '[:upper:]')"
+  if [ -f "$MODELES/$fichier" ]; then
+    echo "$quoi : déjà là"
+    return
+  fi
+  if [ -n "${!variable:-}" ] || grep -qsE "\"$cle\"[[:space:]]*:[[:space:]]*\"[^\"]" "$HOME/.config/gladyss/config.json"; then
+    echo "$quoi : déjà configuré"
+    return
+  fi
+  if [ "$DICTEE" -eq 0 ]; then
+    if [ "$SANS_QUESTION" -eq 1 ] || [ ! -t 0 ]; then
+      echo "$quoi : non téléchargé (--dictee pour l'avoir)"
+      return
+    fi
+    printf 'Télécharger %s, %s, depuis %s (Apache 2.0) ? [o/N] ' "$quoi" "$taille" "$depot"
+    read -r reponse
+    case "$reponse" in [oOyY]*) ;; *) return ;; esac
+  fi
+  mkdir -p "$MODELES"
+  # Le nom définitif ne vient qu'après la vérification ; un téléchargement
+  # coupé reprend où il en était.
+  curl -fL -C - -o "$MODELES/$fichier.partiel" \
+    "${HF_ENDPOINT:-https://huggingface.co}/$depot/resolve/main/$fichier" \
+    || echec "téléchargement de $quoi interrompu ; relance ./install.sh, il reprendra"
+  if [ "$(somme "$MODELES/$fichier.partiel")" != "$attendue" ]; then
+    rm -f "$MODELES/$fichier.partiel"
+    echec "$quoi : le fichier reçu n'est pas celui attendu, il est effacé"
+  fi
+  mv "$MODELES/$fichier.partiel" "$MODELES/$fichier"
+  echo "$quoi : installé dans $MODELES"
+}
+
+if [ "$TELECHARGER" -eq 1 ]; then
+  etape "Modèles de dictée (facultatifs)"
+  modele voxtral "la transcription (Voxtral)" "2,8 Go" \
+    handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf \
+    39dc1f65539373a406edea7490505822d77c12edff521744678717eef4da4723
+  modele gemma "la traduction (Gemma 4 E2B)" "3,3 Go" \
+    lmstudio-community/gemma-4-E2B-it-QAT-GGUF gemma-4-E2B-it-QAT-Q4_0.gguf \
+    aa6eb6d481b583a304269649d467fbff66267f7d9c480b18911bdcf081102790
 fi
 
 # --- Vérification -------------------------------------------------------------

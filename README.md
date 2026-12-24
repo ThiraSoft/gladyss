@@ -23,7 +23,7 @@ du modèle s'ils manquent, puis prononce une phrase pour vérifier que la chaîn
 audio marche de bout en bout. Il est idempotent : on le relance après un
 `git pull`. `--no-cli` saute l'installation du client, `--no-check` la
 vérification finale, `--no-model` le téléchargement des poids, `--yes` la
-confirmation qu'il demande avant, `--bin-dir` change la destination du client.
+confirmation qu'il demande avant, `--dictee` prend aussi les modèles de dictée, `--bin-dir` change la destination du client.
 
 À la main, si tu préfères :
 
@@ -55,6 +55,23 @@ ramènerait le Python dont ce projet se passe. À la main :
 `ffplay` et `ffmpeg` doivent être installés (`brew install ffmpeg` sur macOS,
 le paquet `ffmpeg` de ta distribution sur Linux) : le premier joue le son, le
 second applique les filtres pour l'audio rendu par `/v1/audio/speech`.
+
+### Les modèles
+
+`install.sh` prend le premier, et propose les deux suivants : ils sont
+facultatifs. Aucun ne demande de compte ni de jeton.
+
+| Pour | Modèle | Taille | Installé par |
+|---|---|---|---|
+| parler | [Pocket TTS](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) | 641 Mo | `install.sh` |
+| transcrire | [Voxtral Mini 4B Realtime, Q4_K_M](https://huggingface.co/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf/resolve/main/Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf) | 2,8 Go | `install.sh`, sur demande |
+| traduire | [Gemma 4 E2B QAT, Q4_0](https://huggingface.co/lmstudio-community/gemma-4-E2B-it-QAT-GGUF/resolve/main/gemma-4-E2B-it-QAT-Q4_0.gguf) | 3,3 Go | `install.sh`, sur demande |
+| transcrire, plus léger | [Kyutai STT 1B](https://huggingface.co/kyutai/stt-1b-en_fr) | | à la main |
+| parler, sur la carte | [Qwen3-TTS 1.7B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) | | à la main |
+
+Voxtral et Gemma vont dans `~/.local/share/gladyss/modeles`, où le service les
+trouve sans réglage. Un fichier déjà ailleurs se donne dans `config.json`
+(`"voxtral"`, `"gemma"`).
 
 ### Le client en ligne de commande
 
